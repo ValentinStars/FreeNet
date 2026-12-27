@@ -448,3 +448,8 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
             r = await self.c.get(path)
             self.assertEqual(r.headers["X-FreeNet-Status"], "missing")
             self.assertNotIn("subscription-userinfo", r.headers)
+
+    def test_legacy_audit_display(self):
+        for code in (183, 8226, 8901):
+            self.s.log("invite " + chr(code) + " №1")
+            self.assertEqual(self.s.state()["events"][0]["msg"], "invite — №1")

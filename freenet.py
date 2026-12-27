@@ -89,6 +89,7 @@ def choose_format(fmt, headers):
     return "json" if agent.startswith(("v2raytun", "happ/", "happ ")) else "base64"
 
 
+AUDIT_SEPARATORS = dict.fromkeys((183, 8226, 8901), "—")
 BRAND = "Валентикас Вепене"
 MESSAGES = {
     "pending": (
@@ -228,13 +229,16 @@ class Store:
         )
 
     def state(self):
+        events = self.rows("select * from audit order by rowid desc limit 80")
+        for event in events:
+            event["msg"] = event["msg"].translate(AUDIT_SEPARATORS)
         return dict(
             subs=self.rows("select * from subs"),
             devices=self.rows("select * from devices"),
             apps=self.rows(
                 "select id,did,fmt,strict,deadline,status,model,ua,seen from apps"
             ),
-            events=self.rows("select * from audit order by rowid desc limit 80"),
+            events=events,
             names=NAMES,
             default=DEFAULT,
             ready=self.ready,

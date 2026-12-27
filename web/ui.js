@@ -242,13 +242,7 @@ function journal(n) {
       .slice(0, n)
       .map(
         (a) =>
-          date(a.t) +
-          "  " +
-          esc(
-            a.msg
-              .replace(/[\u00b7\u2022\u22c5]/g, "—")
-              .replace(/^\w+/, (w) => ops[w] || w),
-          ),
+          date(a.t) + "  " + esc(a.msg.replace(/^\w+/, (w) => ops[w] || w)),
       )
       .join("\n") || "Событий пока нет"
   );
