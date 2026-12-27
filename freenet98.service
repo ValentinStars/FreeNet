@@ -1,0 +1,11 @@
+[Unit]
+Description=FreeNet 98
+[Service]
+WorkingDirectory=%h/FreeNet
+ExecStart=%h/FreeNet/.venv/bin/python -B %h/FreeNet/freenet.py
+UMask=0077
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=15
+[Install]
+WantedBy=default.target

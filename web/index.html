@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="ru">
+  <meta charset="utf-8" /><meta
+    name="viewport"
+    content="width=device-width, initial-scale=1"
+  /><title>Валентикас Вепене • FreeNet 98</title
+  ><link rel="stylesheet" href="/ui.css" />
+  <body>
+    <main>
+      <header>
+        <i class="pc"></i>Валентикас Вепене — Диспетчер FreeNet 98
+        <button id="exit" title="Завершить сеанс">×</button>
+      </header>
+      <section id="login">
+        <i class="pc"></i>
+        <h2>Вход в FreeNet 98</h2>
+        <p>Ключ администратора из файла <b>admin.key</b></p>
+        <form id="auth">
+          <input
+            type="password"
+            autocomplete="current-password"
+            aria-label="Ключ администратора"
+            required
+          /><button>Войти</button>
+        </form>
+      </section>
+      <div id="desk" hidden>
+        <nav>
+          <button id="add">📄 Новая подписка</button
+          ><button id="refresh">🔄 Обновить</button
+          ><button id="logs">📖 Журнал</button
+          ><button id="about">❔ Справка</button>
+        </nav>
+        <div class="grid">
+          <aside>
+            <div class="brand">
+              <i class="pc"></i><strong>FreeNet<span>98</span></strong>
+            </div>
+            <div class="tree" id="tree"></div>
+          </aside>
+          <article id="view"></article>
+        </div>
+        <footer>
+          <span id="online"></span><span id="count"></span
+          ><span id="clock"></span>
+        </footer>
+      </div>
+    </main>
+    <dialog>
+      <header>
+        FreeNet 98 <button id="close" aria-label="Закрыть">×</button>
+      </header>
+      <div id="modal"></div>
+    </dialog>
+    <div id="message" role="alert" hidden></div>
+    <script src="/ui.js"></script>
+  </body>
+</html>

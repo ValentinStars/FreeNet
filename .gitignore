@@ -1,0 +1,14 @@
+.*
+!.gitignore
+__pycache__/
+*.db*
+*.sqlite*
+*.pem
+*.key
+*.json
+*.log
+*.backup
+*.zip
+*.tar*
+state/
+backups/
