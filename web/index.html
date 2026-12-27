@@ -3,41 +3,58 @@
   <meta charset="utf-8" /><meta
     name="viewport"
     content="width=device-width, initial-scale=1"
-  /><title>Валентикас Вепене • FreeNet 98</title
-  ><link rel="stylesheet" href="/ui.css" />
-  <link rel="icon" href="/vepene.png" />
+  /><title>Валентикас Вепене — FreeNet 98</title>
+  <link rel="stylesheet" href="/ui.css" /><link rel="icon" href="/vepene.png" />
   <body>
+    <div id="desktop" hidden></div>
     <main>
-      <header>
-        <i class="pc"></i>Валентикас Вепене — Диспетчер FreeNet 98
-        <button id="exit" title="Завершить сеанс">×</button>
+      <header id="caption">
+        <i data-icon="pc"></i><strong>FreeNet 98 — Валентикас Вепене</strong>
+        <button id="min" title="Свернуть" hidden>_</button
+        ><button id="max" title="Развернуть" hidden>□</button
+        ><button id="exit" title="Завершить сеанс">×</button>
       </header>
       <section id="login">
         <img class="poster" src="/vepene.png" alt="Valentinkas Vepene" />
-        <h2>Вход в FreeNet 98</h2>
-        <p>Ключ администратора из файла <b>admin.key</b></p>
         <form id="auth">
-          <input
-            type="password"
-            autocomplete="current-password"
-            aria-label="Ключ администратора"
-            required
-          /><button>Войти</button>
+          <h2><i data-icon="key"></i> Вход в FreeNet 98</h2>
+          <label
+            >Ключ администратора<input
+              type="password"
+              autocomplete="current-password"
+              aria-label="Ключ администратора"
+              required
+              autofocus
+          /></label>
+          <div class="actions">
+            <small>Файл admin.key</small><button>Войти</button>
+          </div>
         </form>
       </section>
       <div id="desk" hidden>
+        <div id="menus"></div>
         <nav>
-          <button id="add">📄 Новая подписка</button
-          ><button id="refresh">🔄 Обновить</button
-          ><button id="logs">📖 Журнал</button
-          ><button id="about">❔ Справка</button>
+          <button id="home"><i data-icon="folder"></i>Подписки</button
+          ><button id="add"><i data-icon="create"></i>Создать</button>
+          <button id="inbox">
+            <i data-icon="mail"></i><span>Заявки</span>
+          </button>
+          <button id="refresh"><i data-icon="refresh"></i>Обновить</button>
+          <button id="logs"><i data-icon="book"></i>Журнал</button>
+          <button id="about"><i data-icon="help"></i>Справка</button
+          ><b>FreeNet<em>98</em></b>
         </nav>
+        <div class="address">
+          Адрес
+          <div><i data-icon="folder"></i><span id="path"></span></div>
+          <button id="up" title="К списку подписок">
+            <i data-icon="up"></i>
+          </button>
+        </div>
         <div class="grid">
           <aside>
-            <div class="brand">
-              <i class="pc"></i><strong>FreeNet<span>98</span></strong>
-            </div>
-            <div class="tree" id="tree"></div>
+            <div class="paneltitle">Папки</div>
+            <div id="tree"></div>
           </aside>
           <article id="view"></article>
         </div>
@@ -47,9 +64,17 @@
         </footer>
       </div>
     </main>
+    <div id="bar" hidden>
+      <button id="start"><i data-icon="flag"></i>Пуск</button
+      ><button id="task"><i data-icon="pc"></i>FreeNet 98</button>
+      <div id="tray"><i data-icon="mail"></i><time></time></div>
+    </div>
+    <div id="popup" hidden></div>
     <dialog>
       <header>
-        FreeNet 98 <button id="close" aria-label="Закрыть">×</button>
+        <i data-icon="pc"></i>FreeNet 98<button id="close" aria-label="Закрыть">
+          ×
+        </button>
       </header>
       <div id="modal"></div>
     </dialog>

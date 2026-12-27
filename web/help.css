@@ -1,0 +1,34 @@
+body {
+  background: teal;
+  display: grid;
+  place-items: center;
+  min-height: 95vh;
+  font:
+    15px/1.5 Tahoma,
+    sans-serif;
+}
+main {
+  width: min(410px, 90vw);
+  background: silver;
+  border: 3px outset white;
+  box-shadow: 2px 2px black;
+  padding: 3px;
+}
+header {
+  background: linear-gradient(90deg, navy, #1084d0);
+  padding: 3px 6px;
+  color: white;
+  font-weight: bold;
+}
+h1,
+h2,
+p {
+  margin: 16px 24px;
+}
+h1 {
+  font-size: 24px;
+  color: navy;
+}
+h2 {
+  font-size: 16px;
+}

@@ -52,7 +52,7 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         s.mutate(
             dict(
                 op="create",
-                name="пилот",
+                name="минер",
                 quota=203,
                 slots=1,
                 profiles=list(NAMES),
@@ -67,7 +67,9 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
             "url"
         ].split(".org")[1]
         hw = {"X-HWID": "abcdef123456"}
-        self.assertEqual((await self.c.get(link, headers=hw)).status, 403)
+        self.assertEqual(
+            (await self.c.get(link, headers=hw)).headers["X-FreeNet-Status"], "pending"
+        )
         i = self.s.state()["apps"][-1]["id"]
         self.s.mutate(dict(op="approve", id=i))
         return link, hw
@@ -82,21 +84,26 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
             s.mutate(dict(op="device", id=1, name="B"))
         r = await self.c.get(link, headers=hw)
         self.assertEqual(r.status, 200)
-        self.assertIn("total=203000000000", r.headers["subscription-userinfo"])
+        self.assertIn("total=217969590272", r.headers["subscription-userinfo"])
         self.assertEqual(len(await (await self.c.get(other)).json()), 5)
         for headers in ({}, {"X-HWID": "different123"}):
-            self.assertEqual((await self.c.get(link, headers=headers)).status, 403)
+            self.assertEqual(
+                (await self.c.get(link, headers=headers)).headers["X-FreeNet-Status"],
+                "device",
+            )
         self.assertNotIn(link.split("/")[-1], str(s.state()))
         self.assertNotIn(hw["X-HWID"], str(s.state()))
         s.mutate(dict(op="revoke", id=1))
-        self.assertEqual((await self.c.get(link, headers=hw)).status, 404)
+        self.assertEqual(
+            (await self.c.get(link, headers=hw)).headers["X-FreeNet-Status"], "invalid"
+        )
         self.assertEqual(len(desired(s)), 1)
 
     async def test_limits(self):
         link, h = await self.enroll()
         users = desired(self.s)
         last = {}
-        for n in (12, 12, 203000000000):
+        for n in (12, 12, 217969590272):
             collect(
                 self.s,
                 users,
@@ -111,9 +118,11 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
                 last,
             )
         self.s.mutate(dict(op="renew", id=1))
-        self.assertEqual(self.s.state()["subs"][0]["down"], 203000000000)
+        self.assertEqual(self.s.state()["subs"][0]["down"], 217969590272)
         self.assertFalse(desired(self.s))
-        self.assertEqual((await self.c.get(link, headers=h)).status, 404)
+        self.assertEqual(
+            (await self.c.get(link, headers=h)).headers["X-FreeNet-Status"], "quota"
+        )
         self.s.mutate(dict(op="reset", id=1))
         self.assertTrue(desired(self.s))
         self.s.db.execute("update subs set until=0")
@@ -137,7 +146,9 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
             "url"
         ].split(".org")[1]
         self.s.db.execute("update apps set deadline=0")
-        self.assertEqual((await self.c.get(link)).status, 410)
+        self.assertEqual(
+            (await self.c.get(link)).headers["X-FreeNet-Status"], "expired"
+        )
 
     @unittest.skipUnless(shutil.which("xray"), "Xray required")
     def test_json(self):
@@ -156,7 +167,7 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(s.db.close)
         s.cfg = CFG
         s.ready = True
-        response = s.fetch("пилот", link.split("/")[-1], h)
+        response = s.fetch("минер", link.split("/")[-1], h)
         self.assertEqual(response.status, 200)
         self.assertEqual(desired(self.s), desired(s))
 
@@ -228,3 +239,212 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
                         check=True,
                     )
                 self.assertTrue(result.stdout.rstrip(b"\n") == text.encode(), name)
+
+    async def test_existing_quota_and_format(self):
+        link, h = await self.enroll()
+        db = self.s.db
+        with db:
+            db.execute("update subs set quota=203000000000,up=1234,down=987")
+            db.execute("pragma user_version=0")
+        before = self.s.state()["subs"][0]
+        for i in range(2):
+            s = Store(self.s.path)
+            self.addCleanup(s.db.close)
+            s.cfg = CFG
+            s.ready = True
+            s.mutate(dict(op="format", id=1, fmt="json"))
+            sub = s.state()["subs"][0]
+            self.assertEqual(sub["quota"], 203 * 1024**3)
+            for name in ("up", "down", "until"):
+                self.assertEqual(sub[name], before[name])
+            res = s.fetch("минер", link.split("/")[-1], h)
+            self.assertEqual(len(json.loads(res.text)), 5)
+            self.assertEqual(s.export(1, "subscription").split(".org")[1], link)
+            self.assertIn("total=217969590272", res.headers["subscription-userinfo"])
+
+    async def test_pair_atomic(self):
+        s = self.s
+        s.mutate(dict(op="remove", id=1))
+        with self.assertRaises(ValueError):
+            s.mutate(dict(op="pair", id=1, name="Телефон", strict=True, fmt="invalid"))
+        self.assertEqual(s.state()["devices"], [])
+        r = s.mutate(dict(op="pair", id=1, name="Телефон", strict=True, fmt="json"))
+        self.assertTrue(r["qr"])
+        self.assertEqual(len(s.state()["devices"]), 1)
+        self.assertEqual(len(s.state()["apps"]), 1)
+
+    async def test_forkray_first_request(self):
+        import asyncio
+        import base64
+
+        s = self.s
+        invite = s.mutate(dict(op="invite", id=1, fmt="auto", strict="auto"))
+        path = invite["url"].split(".org")[1]
+        async with TestClient(TestServer(app(s))) as client:
+
+            async def request():
+                return await client.get(path, headers={"User-Agent": "v2rayNG/2.4.6"})
+
+            task = asyncio.create_task(request())
+            for _ in range(30):
+                await asyncio.sleep(0.01)
+                if s.state()["apps"][0]["status"] == "pending":
+                    break
+            row = s.state()["apps"][0]
+            self.assertEqual(
+                (row["status"], row["strict"], row["fmt"]), ("pending", 2, "base64")
+            )
+            self.assertFalse(desired(s))
+            with self.assertRaises(ValueError):
+                s.mutate(dict(op="approve", id=row["id"]))
+            s.mutate(dict(op="approve", id=row["id"], allowToken=True))
+            s.changed.clear()
+            pending = await asyncio.wait_for(task, 3)
+            self.assertEqual(pending.headers["X-FreeNet-Status"], "pending")
+            response = await request()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(
+                len(base64.b64decode(await response.text()).splitlines()), 2
+            )
+            self.assertEqual(s.state()["apps"][0]["strict"], 0)
+            s.mutate(dict(op="revoke", id=row["id"]))
+            self.assertEqual((await request()).headers["X-FreeNet-Status"], "invalid")
+
+    async def test_auto_preserves_hwid(self):
+        s = self.s
+        invite = s.mutate(dict(op="invite", id=1, fmt="auto", strict="auto"))
+        path = invite["url"].split(".org")[1]
+        h = {"User-Agent": "v2RayTun/Android", "X-HWID": "device123456"}
+        self.assertEqual(
+            (await self.c.get(path, headers=h)).headers["X-FreeNet-Status"], "pending"
+        )
+        row = s.state()["apps"][0]
+        self.assertEqual((row["strict"], row["fmt"]), (1, "json"))
+        s.mutate(dict(op="approve", id=row["id"], allowToken=True))
+        self.assertEqual((await self.c.get(path)).headers["X-FreeNet-Status"], "device")
+        self.assertEqual(len(await (await self.c.get(path, headers=h)).json()), 5)
+
+    async def test_strict_no_downgrade(self):
+        s = self.s
+        invite = s.mutate(dict(op="invite", id=1, fmt="auto", strict=True))
+        path = invite["url"].split(".org")[1]
+        self.assertEqual(
+            (await self.c.get(path, headers={"User-Agent": "v2rayNG/2.4"})).headers[
+                "X-FreeNet-Status"
+            ],
+            "hwid",
+        )
+        self.assertEqual(s.state()["apps"][0]["status"], "new")
+
+    async def test_link_previews_never_claim_or_read_subscription(self):
+        s = self.s
+        inv = s.mutate(dict(op="invite", id=1, strict="auto", fmt="auto"))
+        path = inv["url"].split(".org")[1]
+        previews = [
+            {"User-Agent": "TelegramBot (like TwitterBot)"},
+            {"User-Agent": "Discordbot/2.0"},
+            {"User-Agent": "Slackbot-LinkExpanding 1.0"},
+            {"Sec-Purpose": "prefetch"},
+        ]
+        before = s.state()
+        for headers in previews:
+            self.assertEqual((await self.c.get(path, headers=headers)).status, 404)
+        self.assertEqual(s.state(), before)
+        self.assertEqual(
+            (await self.c.get(path, headers={"User-Agent": "v2rayNG/2.4"})).headers[
+                "X-FreeNet-Status"
+            ],
+            "pending",
+        )
+        s.mutate(dict(op="approve", id=inv["appId"], allowToken=True))
+        self.assertEqual((await self.c.get(path, headers=previews[0])).status, 404)
+        self.assertEqual(
+            (await self.c.get(path, headers={"User-Agent": "v2rayNG/2.4"})).status, 200
+        )
+
+    async def test_edit_same_url(self):
+        import base64
+        from datetime import datetime
+
+        from freenet import TZ
+
+        s = self.s
+        path, h = await self.enroll("json")
+        original = desired(s)[0][0]
+        with s.db:
+            s.db.execute("update subs set up=987,down=45")
+        edit = dict(
+            op="edit",
+            id=1,
+            quota="253.5",
+            slots=2,
+            title="Новое название",
+            alias="Телефон друга",
+            note="Заметка",
+            refresh="6",
+            profiles=["tls", "split_tls"],
+            expires="2038-02-01T12:45",
+            days=7,
+        )
+        s.mutate(edit)
+        expected = int(datetime(2038, 2, 8, 12, 45, tzinfo=TZ).timestamp())
+        r = await self.c.get(path, headers=h)
+        self.assertEqual(r.status, 200)
+        self.assertEqual(len(await r.json()), 2)
+        self.assertEqual(
+            r.headers["subscription-userinfo"],
+            f"upload=987; download=45; total={int(253.5 * 2**30)}; expire={expected}",
+        )
+        self.assertEqual(r.headers["profile-update-interval"], "6")
+        for key, f in [("profile-title", "title"), ("announce", "note")]:
+            self.assertEqual(base64.b64decode(r.headers[key][7:]).decode(), edit[f])
+        self.assertEqual(original, desired(s)[0][0])
+        self.assertTrue(s.export(1, "subscription").endswith(path))
+        with self.assertRaises(ValueError):
+            s.mutate(dict(edit, refresh=0, quota=1))
+        self.assertEqual(s.state()["subs"][0]["quota"], 253.5 * 2**30)
+
+    async def test_status_cards(self):
+        import base64
+        from urllib.parse import unquote
+
+        s = self.s
+        for fmt in ["raw", "json", "base64"]:
+            inv = s.mutate(dict(op="invite", id=1, fmt=fmt, strict="auto"))
+            path = inv["url"].split(".org")[1]
+            browser = await self.c.get(path, headers={"Sec-Fetch-Mode": "navigate"})
+            self.assertEqual(browser.content_type, "text/html")
+            self.assertEqual(s.state()["apps"][-1]["status"], "new")
+            for _ in range(2):
+                r = await self.c.get(path, headers={"X-HWID": "phone123"})
+                self.assertEqual(r.status, 200)
+                self.assertEqual(r.headers["X-FreeNet-Status"], "pending")
+                self.assertNotIn("subscription-userinfo", r.headers)
+                self.assertEqual(
+                    base64.b64decode(r.headers["profile-title"][7:]).decode(),
+                    "Валентикас Вепене",
+                )
+                content = await r.text()
+                if fmt == "json":
+                    profile = json.loads(content)[0]
+                    self.assertEqual(profile["outbounds"][0]["protocol"], "blackhole")
+                    text = profile["remarks"]
+                else:
+                    text = unquote(
+                        base64.b64decode(content).decode()
+                        if fmt == "base64"
+                        else content
+                    )
+                    self.assertIn("@status.invalid:", text)
+                self.assertIn("Дождитесь подтверждения", text)
+            self.assertFalse(desired(s))
+            other = await self.c.get(path, headers={"X-HWID": "phone456"})
+            self.assertEqual(other.headers["X-FreeNet-Status"], "device")
+            s.mutate(dict(op="approve", id=inv["appId"]))
+            active = await self.c.get(path, headers={"X-HWID": "phone123"})
+            self.assertIn("subscription-userinfo", active.headers)
+            s.mutate(dict(op="revoke", id=inv["appId"]))
+        for path in ["/freenet", "/freenet/", "/freenet/минер", "/freenet/нет/"]:
+            r = await self.c.get(path)
+            self.assertEqual(r.headers["X-FreeNet-Status"], "missing")
+            self.assertNotIn("subscription-userinfo", r.headers)

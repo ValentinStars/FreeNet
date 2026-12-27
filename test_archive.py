@@ -54,5 +54,5 @@ class TestBackup(unittest.TestCase):
                 archive.restore(file, dst)
             new = Store(dst)
             self.assertTrue(new.binding == store.binding and new.key == store.key)
-            self.assertEqual(new.state()["subs"][0]["quota"], 203000000000)
+            self.assertEqual(new.state()["subs"][0]["quota"], 217969590272)
             new.db.close()

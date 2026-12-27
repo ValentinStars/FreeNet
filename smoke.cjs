@@ -36,24 +36,39 @@ const { chromium } = require("playwright-core"),
       fs.readFileSync(path.join(dir, "admin.key"), "utf8").trim(),
     );
     await p.click("#auth button");
+    await p.click("#min");
+    await p.waitForSelector("main", { state: "hidden" });
+    await p.click("#task");
+    await p.click("#max");
+    await p.click("#max");
+    await p.click("#start");
+    await p.click('#popup [data-call="logs"]');
+    await p.click("#close");
     await p.click("#add");
-    await p.fill("[name=name]", "пилот");
-    await p.click("#modal form button");
-    await p.click("[data-op=device]");
+    await p.fill("[name=name]", "минер");
+    await p.click("#modal form button:not([type=button])");
+    await p.click("[data-op=pair]");
     await p.fill("[name=name]", "Телефон");
-    await p.click("#modal form button");
-    await p.waitForSelector("[data-op=invite]");
-    await p.screenshot({ path: "/tmp/freenet-preview.png" });
-    await p.click("[data-op=invite]");
-    await p.click("#modal form button");
+    await p.click("#modal form button:not([type=button])");
     await p.waitForSelector("#url");
     if (!(await p.locator("dialog img").evaluate((i) => i.naturalWidth > 0)))
       throw Error("QR failed");
+    if (!(await p.inputValue("#url")).includes("/минер/"))
+      throw Error("URL encoding");
     const link = new URL(await p.inputValue("#url"));
     const res = await fetch("http://127.0.0.1:19979" + link.pathname, {
-      headers: { "X-HWID": "testphone123", "X-Device-Model": "Phone" },
+      headers: {
+        "User-Agent": "v2raytun/android",
+        "X-HWID": "testphone123",
+        "X-Device-Model": "Phone",
+      },
     });
-    if (res.status !== 403) throw Error("pending status");
+    if (
+      res.status !== 200 ||
+      res.headers.get("X-FreeNet-Status") !== "pending" ||
+      !(await res.json())[0].remarks.includes("Дождитесь")
+    )
+      throw Error("pending status");
     await p.click("#waiting button", { timeout: 6000 });
     await p.waitForFunction(() =>
       document.querySelector("#waiting").textContent.includes("Подтверждено"),
@@ -61,14 +76,44 @@ const { chromium } = require("playwright-core"),
     await p.click("#close");
     if (process.env.FN_PREVIEW)
       await p.screenshot({ path: process.env.FN_PREVIEW, fullPage: true });
+    await p.click("[data-op=edit]");
+    await p.fill("[name=alias]", "Друг");
+    await p.click("[data-extra='50']");
+    await p.click("[data-days='7']");
+    if ((await p.inputValue("[name=quota]")) !== "253")
+      throw Error("quota increment");
+    await p.screenshot({ path: "/tmp/fn-settings.png" });
+    await p.click("#modal form button:not([type=button])");
+    await p.waitForSelector("#view h2:text('Друг')");
+    await p.waitForSelector("#view fieldset b:text('253')");
+    await p.click("[data-op=format]");
+    if ((await p.inputValue("#modal select")) !== "json")
+      throw Error("default format");
+    await p.selectOption("#modal select", "base64");
+    await p.click("#modal form button:not([type=button])");
+    await p.waitForSelector("#view .paper code:text('base64')");
     await p.click("[data-op=export]");
     await p.waitForSelector("#value");
     if (new URL(await p.inputValue("#value")).pathname !== link.pathname)
       throw Error("URL mismatch");
     await p.click("#close");
+    await p.click("#home");
+    await p.click("#inbox");
+    await p.waitForSelector("#modal p:text('Новых заявок нет')");
+    await p.click("#close");
+    await p.click("#view td button");
     await p.setViewportSize({ width: 360, height: 750 });
     if (await p.evaluate(() => document.body.scrollWidth > innerWidth))
       throw Error("mobile overflow");
+    if (
+      await p.evaluate(
+        () =>
+          document.querySelector("#view").scrollWidth >
+          document.querySelector("#view").clientWidth,
+      )
+    )
+      throw Error("article overflow");
+    await p.screenshot({ path: "/tmp/mobile98.png" });
     console.log("UI OK");
   } finally {
     await browser?.close();

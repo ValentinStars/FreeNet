@@ -24,7 +24,7 @@ from profiles import NAMES, b64, render
 
 ROOT = Path(__file__).resolve().parent
 TZ = ZoneInfo("Asia/Almaty")
-DEFAULT = "Валентикас Вепене · 203 ГБ на орбите 🛰️"
+DEFAULT = "Валентикас Вепене — 203 ГиБ на орбите 🛰️"
 
 
 def now():
@@ -62,6 +62,96 @@ def qr_svg(text):
     buf = io.BytesIO()
     qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage).save(buf)
     return b64(buf.getvalue().decode())
+
+
+PREVIEW_AGENT = re.compile(
+    r"telegrambot|twitterbot|discordbot|slackbot|slack-imgproxy|whatsapp/|facebookexternalhit|facebot|meta-externalagent|vkshare|vkbot|linkedinbot|skypeuripreview|googlebot|bingbot|yandexbot|applebot|embedly|iframely|snapurlpreview|redditbot",
+    re.I,
+)
+
+
+def is_preview(headers):
+    if PREVIEW_AGENT.search(headers.get("User-Agent", "")):
+        return True
+    return (
+        any(
+            re.search(r"preview|prefetch|prerender", headers.get(key, ""), re.I)
+            for key in ("Purpose", "Sec-Purpose", "X-Purpose", "X-Moz")
+        )
+        or headers.get("Sec-Fetch-Mode", "").lower() == "navigate"
+    )
+
+
+def choose_format(fmt, headers):
+    if fmt != "auto":
+        return fmt
+    agent = headers.get("User-Agent", "").lower()
+    return "json" if agent.startswith(("v2raytun", "happ/", "happ ")) else "base64"
+
+
+BRAND = "Валентикас Вепене"
+MESSAGES = {
+    "pending": (
+        "Дождитесь подтверждения…",
+        "Заявка отправлена. После одобрения обновите эту подписку.",
+    ),
+    "device": (
+        "Лимит устройств",
+        "Ссылка закреплена за другим устройством. Запросите отдельное приглашение.",
+    ),
+    "hwid": (
+        "Нужен идентификатор устройства",
+        "Включите передачу HWID или запросите другое приглашение.",
+    ),
+    "expired": (
+        "Приглашение истекло",
+        "Попросите администратора прислать новую ссылку.",
+    ),
+    "missing": (
+        "Неполная ссылка",
+        "Скопируйте ссылку целиком или отсканируйте QR подписки.",
+    ),
+    "invalid": (
+        "Ссылка недействительна",
+        "Проверьте ссылку или запросите новое приглашение.",
+    ),
+    "paused": ("Подписка приостановлена", "Свяжитесь с администратором."),
+    "ended": ("Срок подписки истёк", "Запросите продление и обновите подписку."),
+    "quota": ("Трафик закончился", "Попросите увеличить лимит и обновите подписку."),
+}
+
+
+def metadata(title, note, refresh=1):
+    return {
+        "profile-title": "base64:" + b64(title),
+        "announce": "base64:" + b64(note),
+        "profile-update-interval": str(refresh),
+        "Content-Disposition": "attachment; filename=FreeNet; filename*=UTF-8''"
+        + quote(title, safe=""),
+    }
+
+
+def notice(code, fmt, title=BRAND):
+    message, hint = MESSAGES[code]
+    label = secrets.choice(("⏳", "🛰️", "🐈", "🪐", "🚀", "🛸")) + " " + message
+    headers = metadata(title, message + "\n" + hint)
+    headers["X-FreeNet-Status"] = code
+    # No operational endpoint, user identifier or private subscription data.
+    if fmt == "json":
+        return web.json_response(
+            [
+                dict(
+                    remarks=label,
+                    outbounds=[dict(protocol="blackhole", tag="blocked", settings={})],
+                )
+            ],
+            headers=headers,
+        )
+    uri = (
+        "vless://00000000-0000-0000-0000-000000000000@status.invalid:443?encryption=none&type=tcp&security=none#"
+        + quote(label)
+    )
+    return web.Response(text=uri if fmt == "raw" else b64(uri), headers=headers)
 
 
 class Store:
@@ -106,6 +196,27 @@ class Store:
         end;
         create table if not exists audit(t integer,msg text);
         """)
+
+        with self.db:
+            if self.db.execute("pragma user_version").fetchone()[0] == 0:
+                self.db.execute(
+                    "update subs set quota=(quota/1000000000)*1073741824 where quota%1000000000=0"
+                )
+                self.db.execute("pragma user_version=1")
+
+            if self.db.execute("pragma user_version").fetchone()[0] == 1:
+                if not self.db.in_transaction:
+                    self.db.execute("BEGIN IMMEDIATE")
+                if "alias" not in {
+                    r[1] for r in self.db.execute("pragma table_info(subs)")
+                }:
+                    self.db.execute(
+                        "alter table subs add column alias text not null default ''"
+                    )
+                    self.db.execute(
+                        "alter table subs add column refresh integer not null default 1"
+                    )
+                self.db.execute("pragma user_version=2")
 
     def rows(self, sql, *args):
         return [dict(r) for r in self.db.execute(sql, args)]
@@ -179,11 +290,18 @@ class Store:
         result = {}
         with self.db:
             if op in ("create", "edit"):
-                quota = int(x["quota"])
+                from decimal import Decimal
+
+                raw = str(x["quota"])
+                check(
+                    re.fullmatch(r"[0-9]{1,6}(?:[.][0-9]{1,3})?", raw),
+                    "Укажите лимит в ГиБ, до трёх знаков после запятой",
+                )
+                quota = Decimal(raw)
                 slots = int(x["slots"])
                 profiles = x["profiles"]
                 check(
-                    1 <= quota <= 100000
+                    0 < quota <= 100000
                     and 1 <= slots <= 100
                     and isinstance(profiles, list)
                     and 0 < len(profiles) <= 5
@@ -193,7 +311,13 @@ class Store:
                 title = x["title"].strip()
                 note = x["note"].strip()
                 check(0 < len(title) <= 80 and len(note) <= 500)
-                vals = (title, note, quota * 10**9, slots, json.dumps(profiles))
+                vals = (
+                    title,
+                    note,
+                    round(quota * 1024**3),
+                    slots,
+                    json.dumps(profiles),
+                )
                 if op == "create":
                     id = q(
                         "insert into subs(title,note,quota,slots,profiles,name,until) values(?,?,?,?,?,?,?)",
@@ -219,32 +343,84 @@ class Store:
                         "update subs set title=?,note=?,quota=?,slots=?,profiles=? where id=?",
                         (*vals, id),
                     )
-            elif op == "device":
-                s = q("select slots from subs where id=?", (id,)).fetchone()
+                current = q("select * from subs where id=?", (id,)).fetchone()
+                check(current, "Подписка не найдена")
+                alias = x.get("alias", current["alias"]).strip()
+                interval = int(x.get("refresh", current["refresh"]))
                 check(
-                    s
-                    and q("select count(*) from devices where sid=?", (id,)).fetchone()[
-                        0
-                    ]
-                    < s[0],
-                    "Нет свободного слота",
+                    len(alias) <= 60 and 1 <= interval <= 168,
+                    "Проверьте имя и интервал обновления",
                 )
-                q("insert into devices(sid,name) values(?,?)", (id, label(x["name"])))
-            elif op == "invite":
+                end = current["until"]
+                if x.get("expires"):
+                    stamp = datetime.fromisoformat(x["expires"])
+                    check(
+                        stamp.tzinfo is None and 2000 <= stamp.year <= 2099,
+                        "Проверьте дату окончания",
+                    )
+                    end = int(stamp.replace(tzinfo=TZ).timestamp())
+                days = int(x.get("days", 0))
+                check(0 <= days <= 3650, "Продление до 3650 дней")
+                if days:
+                    end = max(end, now()) + days * 86400
+                check(end < 4102426800, "Укажите дату до 2100 года")
+                q(
+                    "update subs set alias=?, refresh=?, until=? where id=?",
+                    (alias, interval, end, id),
+                )
+                result["id"] = id
+            elif op == "rename_device":
+                name = x["name"].strip()
+                check(
+                    0 < len(name) <= 40
+                    and q("update devices set name=? where id=?", (name, id)).rowcount,
+                    "Проверьте имя устройства",
+                )
+            elif op in ("invite", "device", "pair", "format"):
+                if op in ("device", "pair"):
+                    s = q("select slots from subs where id=?", (id,)).fetchone()
+                    check(
+                        s
+                        and q(
+                            "select count(*) from devices where sid=?", (id,)
+                        ).fetchone()[0]
+                        < s[0],
+                        "Нет свободного слота",
+                    )
+                    id = q(
+                        "insert into devices(sid,name) values(?,?)",
+                        (id, label(x["name"].strip())),
+                    ).lastrowid
+                    if op == "device":
+                        self.log(f"device — №{id}")
+                        return result
+                if op == "format":
+                    row = q("select did from apps where id=?", (id,)).fetchone()
+                    check(row, "Приложение не найдено")
+                    app_id = id
+                    id = row[0]
                 s = q(
                     "select s.* from subs s join devices d on d.sid=s.id where d.id=?",
                     (id,),
                 ).fetchone()
                 check(
                     s
-                    and x["fmt"] in ("base64", "raw", "json")
-                    and type(x["strict"]) is bool
+                    and x["fmt"] in ("base64", "raw", "json", "auto")
+                    and (
+                        op == "format"
+                        or type(x["strict"]) is bool
+                        or x["strict"] == "auto"
+                    )
                 )
                 check(
                     x["fmt"] == "json"
                     or set(json.loads(s["profiles"])) & {"tls", "reality"},
                     "Выберите JSON",
                 )
+                if op == "format":
+                    q("update apps set fmt=? where id=?", (x["fmt"], app_id))
+                    self.log(f"Формат {x['fmt']} — №{app_id}")
+                    return result
                 q("delete from apps where status!='active' and deadline<=?", (now(),))
                 check(
                     q("select count(*) from apps where did=?", (id,)).fetchone()[0] < 8,
@@ -265,16 +441,28 @@ class Store:
                         digest(token),
                         uid,
                         x["fmt"],
-                        x["strict"],
-                        now() + 300,
+                        2 if x["strict"] == "auto" else x["strict"],
+                        now() + 86400,
                     ),
                 )
                 url = self.subscription_url(s["name"], token)
                 result.update(appId=cursor.lastrowid, url=url, qr=qr_svg(url))
             elif op == "approve":
+                candidate = q(
+                    "select strict,ua from apps where id=? and status='pending'", (id,)
+                ).fetchone()
+                check(
+                    not candidate or not PREVIEW_AGENT.search(candidate["ua"]),
+                    "Предпросмотр ссылки нельзя подтвердить",
+                )
+                if candidate and candidate[0] == 2:
+                    check(
+                        x.get("allowToken") is True,
+                        "Отдельно подтвердите доступ без HWID",
+                    )
                 check(
                     q(
-                        "update apps set status='active' where id=? and status='pending' and deadline>?",
+                        "update apps set status='active',strict=case when strict=2 then 0 else strict end where id=? and status='pending' and deadline>?",
                         (id, now()),
                     ).rowcount,
                     "Заявка истекла или ещё не получена",
@@ -293,37 +481,50 @@ class Store:
                 }
                 check(op in sql)
                 check(q(sql[op], (id,)).rowcount)
-            self.log(f"{op} · №{id}")
+            self.log(f"{op} — №{id}")
         self.changed.set()
         return result
 
     def fetch(self, name, token, h):
+        # Ignore link unfurling before any token lookup, HWID binding or profile export.
+        if is_preview(h):
+            raise web.HTTPNotFound()
         a = self.db.execute(
             "select a.*,s.* from apps a join devices d on a.did=d.id join subs s on s.id=d.sid where a.token=? and s.name=?",
             (digest(token), name),
         ).fetchone()
-        if (
-            not a
-            or not a["enabled"]
-            or now() >= a["until"]
-            or a["up"] + a["down"] >= a["quota"]
-        ):
-            raise web.HTTPNotFound()
+        if not a:
+            return notice("invalid", choose_format("auto", h))
+        fmt = choose_format(a["fmt"], h)
+        if a["status"] != "active" and a["deadline"] <= now():
+            return notice("expired", fmt)
         hw = h.get("X-HWID", "")
-        if a["strict"] and not re.fullmatch("[a-zA-Z0-9_=.:-]{6,160}", hw):
-            raise web.HTTPForbidden(text="HWID required")
+        if (
+            (hw or a["strict"] == 1)
+            and a["strict"]
+            and not re.fullmatch("[a-zA-Z0-9_=.:-]{6,160}", hw)
+        ):
+            return notice("device" if a["hw"] else "hwid", fmt)
         proof = (
             hmac.digest(self.binding, (token + hw).encode(), "sha256").hex()
-            if a["strict"]
+            if a["strict"] and hw
             else ""
         )
-        if a["status"] != "active" and a["deadline"] <= now():
-            raise web.HTTPGone()
+        if a["status"] != "new" and not hmac.compare_digest(proof, a["hw"]):
+            return notice("device", fmt)
+        if not a["enabled"]:
+            return notice("paused", fmt)
+        if now() >= a["until"]:
+            return notice("ended", fmt)
+        if a["up"] + a["down"] >= a["quota"]:
+            return notice("quota", fmt)
         if a["status"] == "new":
             with self.db:
                 self.db.execute(
-                    "update apps set status='pending',hw=?,model=?,ua=?,seen=? where id=?",
+                    "update apps set status='pending',strict=?,fmt=?,hw=?,model=?,ua=?,seen=? where id=?",
                     (
+                        1 if proof else a["strict"],
+                        choose_format(a["fmt"], h),
                         proof,
                         h.get("X-Device-Model", "")[:60]
                         .encode("utf8", "replace")
@@ -333,30 +534,26 @@ class Store:
                         a["id"],
                     ),
                 )
-                self.log("Заявка · " + name)
-            raise web.HTTPForbidden(text="Ожидается подтверждение")
-        if not hmac.compare_digest(proof, a["hw"]):
-            raise web.HTTPForbidden(text="Ты не " + name + "!!!!")
+                self.log("Заявка — " + name)
         if a["status"] != "active":
-            raise web.HTTPForbidden(text="Ожидается подтверждение")
+            return notice("pending", fmt, a["title"])
         if not self.ready:
             raise web.HTTPServiceUnavailable(text="Xray offline")
-        body = render(self.cfg, a["uid"], json.loads(a["profiles"]), a["fmt"])
+        fmt = choose_format(a["fmt"], h)
+        body = render(self.cfg, a["uid"], json.loads(a["profiles"]), fmt)
         with self.db:
             self.db.execute(
                 "update apps set seen=? where id=? and seen<?",
                 (now(), a["id"], now() - 60),
             )
-        headers = {
-            "profile-title": "base64:" + b64(a["title"]),
-            "announce": "base64:" + b64(a["note"]),
-            "profile-update-interval": "1",
-            "subscription-userinfo": f"upload={a['up']}; download={a['down']}; total={a['quota']}; expire={a['until']}",
-        }
+        headers = metadata(a["title"], a["note"], a["refresh"])
+        headers["subscription-userinfo"] = (
+            f"upload={a['up']}; download={a['down']}; total={a['quota']}; expire={a['until']}"
+        )
         return web.Response(
             text=body,
             headers=headers,
-            content_type="application/json" if a["fmt"] == "json" else "text/plain",
+            content_type="application/json" if fmt == "json" else "text/plain",
         )
 
 
@@ -419,7 +616,7 @@ def app(store, admin=False, admin_port=19798):
                 value = store.export(app_id, x["profile"])
                 qr = await asyncio.to_thread(qr_svg, value)
                 with store.db:
-                    store.log("Экспорт · №" + str(app_id))
+                    store.log("Экспорт — №" + str(app_id))
                 return web.json_response({"value": value, "qr": qr})
             return web.json_response(store.mutate(x))
         except (
@@ -443,7 +640,34 @@ def app(store, admin=False, admin_port=19798):
         return web.FileResponse(ROOT / "web" / (req.path[1:] or "index.html"))
 
     async def sub(req):
-        return store.fetch(req.match_info["name"], req.match_info["token"], req.headers)
+        h = req.headers
+        if PREVIEW_AGENT.search(h.get("User-Agent", "")):
+            raise web.HTTPNotFound()
+        if (
+            h.get("Sec-Fetch-Mode", "").lower() == "navigate"
+            or "text/html" in h.get("Accept", "")
+            and "Mozilla/" in h.get("User-Agent", "")
+        ):
+            complete = "token" in req.match_info
+            heading = "Импорт подписки" if complete else "Проверьте ссылку"
+            hint = (
+                "Скопируйте адрес целиком. В VPN-приложении выберите добавление подписки из буфера обмена."
+                if complete
+                else "Для импорта нужна полная персональная ссылка с токеном или QR-код."
+            )
+            return web.Response(
+                content_type="text/html",
+                text=f"""<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{BRAND}</title><link rel="stylesheet" href="/freenet/help.css"><main><header>FreeNet 98</header><h1>{BRAND}</h1><h2>{heading}</h2><p>{hint}</p><p>Дождитесь подтверждения и обновите подписку. Никому не пересылайте ссылку.</p></main></html>""",
+            )
+        if is_preview(h):
+            raise web.HTTPNotFound()
+        if "token" not in req.match_info:
+            code = "missing" if "/" not in req.path[8:].strip("/") else "invalid"
+            return notice(code, choose_format("auto", h))
+        return store.fetch(req.match_info["name"], req.match_info["token"], h)
+
+    async def help_css(req):
+        return web.FileResponse(ROOT / "web" / "help.css")
 
     if admin:
         site.router.add_get("/api", api)
@@ -454,6 +678,9 @@ def app(store, admin=False, admin_port=19798):
         site.router.add_get(
             "/freenet/{name}/{token:[A-Za-z0-9_-]{43}}", sub, allow_head=False
         )
+        site.router.add_get("/freenet/help.css", help_css)
+        site.router.add_get("/freenet", sub, allow_head=False)
+        site.router.add_get("/freenet/{tail:.*}", sub, allow_head=False)
     return site
 
 
@@ -469,7 +696,9 @@ async def main():
     baseport = int(os.environ.get("FREENET_PORT", "19798"))
     for admin, port in [(True, baseport), (False, baseport + 1)]:
         runner = web.AppRunner(
-            app(store, admin, baseport), access_log=None, handle_signals=False
+            app(store, admin, baseport),
+            access_log=None,
+            handle_signals=False,
         )
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()
