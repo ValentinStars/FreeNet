@@ -1,7 +1,6 @@
 <div align="center">
-  <img src="web/vepene.png" width="248" alt="Valentinkas Vepene — коты на орбите">
-  <h1>FreeNet 98</h1>
-  <p><b>Валентикас Вепене</b> — Диспетчер подписок Xray в стиле Windows 98</p>
+  <h1><img src="web/vepene.png" width="42" alt="Коты на орбите" align="absmiddle"> FreeNet 98</h1>
+  <p><b>Валентикас Вепене</b><br>Диспетчер подписок Xray в стиле Windows 98</p>
   <p>
     <a href="https://github.com/ValentinStars/FreeNet/releases"><img alt="Release" src="https://img.shields.io/github/v/release/ValentinStars/FreeNet?include_prereleases&style=flat-square&color=000080"></a>
     <img alt="Python 3.12" src="https://img.shields.io/badge/Python-3.12-007C80?style=flat-square&logo=python&logoColor=white">
@@ -9,12 +8,12 @@
     <img alt="Xray API" src="https://img.shields.io/badge/Xray-gRPC-623497?style=flat-square">
     <img alt="No frontend build" src="https://img.shields.io/badge/frontend-no_build-454545?style=flat-square">
   </p>
-  <p><a href="#start">Первый запуск</a> — <a href="docs/operator.md">Настройка сервера</a> — <a href="SECURITY.md">Безопасность</a> — <a href="CHANGELOG.md">Версии</a></p>
+  <p><a href="#start">Первый запуск</a>&emsp; <a href="docs/operator.md">Настройка сервера</a>&emsp; <a href="SECURITY.md">Безопасность</a>&emsp; <a href="CHANGELOG.md">Версии</a></p>
 </div>
 
-У пользователя один телефон и два VPN-клиента. В FreeNet это один слот, две персональные ссылки и общая квота. Любое приложение можно отозвать отдельно. Администратор решает, какие приложения принадлежат одному человеку.
+![Рабочий стол FreeNet 98 с демонстрационными подписками](docs/desktop98.png)
 
-![Панель с тестовым пользователем в локальном режиме](docs/panel.png)
+У пользователя один телефон и два VPN-клиента. В FreeNet это один слот, две персональные ссылки и общая квота. Любое приложение можно отозвать отдельно. Администратор решает, какие приложения принадлежат одному человеку.
 
 ## Что умеет панель
 
@@ -46,8 +45,8 @@ FREENET_HOME="$PWD/.demo" .venv/bin/python freenet.py
 
 - **Авто** выбирает JSON для v2RayTun и Happ, Base64 для остальных клиентов. Формат можно поменять без новой ссылки.
 - **Base64** содержит обычные VLESS URI. Название и описание передаются в [заголовках подписки](https://docs.v2raytun.com/overview/supported-headers).
-- **Raw** — те же ссылки по одной на строку.
-- **Xray JSON** — два полных профиля, два с раздельной маршрутизацией и автовыбор по задержке. Импорт массива зависит от приложения и локальных файлов геоданных.
+- **Raw** передаёт по одной ссылке на строку.
+- **Xray JSON** включает два полных профиля, два с раздельной маршрутизацией и автовыбор по задержке. Импорт массива зависит от приложения и локальных файлов геоданных.
 
 Передайте ссылку лично. У нового приглашения есть сутки на импорт и подтверждение. При первом импорте появится «Дождитесь подтверждения…» со случайным эмодзи. В панели откройте «Заявки» или оставьте окно QR открытым. Сверьте приложение с владельцем и подтвердите. Обновите ту же подписку в клиенте. Клиент должен отправлять [HWID](https://docs.v2raytun.com/overview/device-limit), если проверка включена. Картинка в админке и [брендирование v2RayTun Premium+](https://docs.v2raytun.com/overview/about-premium%2B) настраиваются отдельно.
 
@@ -68,7 +67,7 @@ FREENET_HOME="$PWD/.demo" .venv/bin/python freenet.py
 .venv/bin/python check_local.py
 ```
 
-Полный набор требует Xray в PATH, geoip.dat и geosite.dat, GnuPG, curl, rsvg-convert и ZXingReader. Тестовый Xray использует loopback. Проверка чтения QR пропускается без декодера или рендерера SVG. Для браузерного теста нужны Node.js, playwright-core и Chromium по пути /usr/bin/chromium. Из корня проекта запустите `node smoke.cjs`. Тест создаёт временную базу и занимает 19978–19979.
+Полный набор требует Xray в PATH, geoip.dat и geosite.dat, GnuPG, curl, rsvg-convert и ZXingReader. Тестовый Xray использует loopback. Проверка чтения QR пропускается без декодера или рендерера SVG. Для браузерного теста нужны Node.js, playwright-core и Chromium по пути /usr/bin/chromium. Из корня проекта запустите `node smoke.cjs`. Тест создаёт временную базу и занимает 19978 и 19979.
 
 ## Где что менять
 

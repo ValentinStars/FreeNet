@@ -24,7 +24,7 @@ from profiles import NAMES, b64, render
 
 ROOT = Path(__file__).resolve().parent
 TZ = ZoneInfo("Asia/Almaty")
-DEFAULT = "Валентикас Вепене — 203 ГиБ на орбите 🛰️"
+DEFAULT = "203 ГиБ на орбите 🛰️"
 
 
 def now():
@@ -89,7 +89,7 @@ def choose_format(fmt, headers):
     return "json" if agent.startswith(("v2raytun", "happ/", "happ ")) else "base64"
 
 
-AUDIT_SEPARATORS = dict.fromkeys((183, 8226, 8901), "—")
+AUDIT_SEPARATORS = re.compile(r" (?:[\u00b7\u2022\u22c5\u2014]|-{2}) ")
 BRAND = "Валентикас Вепене"
 MESSAGES = {
     "pending": (
@@ -231,7 +231,7 @@ class Store:
     def state(self):
         events = self.rows("select * from audit order by rowid desc limit 80")
         for event in events:
-            event["msg"] = event["msg"].translate(AUDIT_SEPARATORS)
+            event["msg"] = AUDIT_SEPARATORS.sub(" ", event["msg"])
         return dict(
             subs=self.rows("select * from subs"),
             devices=self.rows("select * from devices"),
@@ -396,7 +396,7 @@ class Store:
                         (id, label(x["name"].strip())),
                     ).lastrowid
                     if op == "device":
-                        self.log(f"device — №{id}")
+                        self.log(f"device №{id}")
                         return result
                 if op == "format":
                     row = q("select did from apps where id=?", (id,)).fetchone()
@@ -423,7 +423,7 @@ class Store:
                 )
                 if op == "format":
                     q("update apps set fmt=? where id=?", (x["fmt"], app_id))
-                    self.log(f"Формат {x['fmt']} — №{app_id}")
+                    self.log(f"Формат {x['fmt']} №{app_id}")
                     return result
                 q("delete from apps where status!='active' and deadline<=?", (now(),))
                 check(
@@ -485,7 +485,7 @@ class Store:
                 }
                 check(op in sql)
                 check(q(sql[op], (id,)).rowcount)
-            self.log(f"{op} — №{id}")
+            self.log(f"{op} №{id}")
         self.changed.set()
         return result
 
@@ -538,7 +538,7 @@ class Store:
                         a["id"],
                     ),
                 )
-                self.log("Заявка — " + name)
+                self.log("Заявка " + name)
         if a["status"] != "active":
             return notice("pending", fmt, a["title"])
         if not self.ready:
@@ -620,7 +620,7 @@ def app(store, admin=False, admin_port=19798):
                 value = store.export(app_id, x["profile"])
                 qr = await asyncio.to_thread(qr_svg, value)
                 with store.db:
-                    store.log("Экспорт — №" + str(app_id))
+                    store.log("Экспорт №" + str(app_id))
                 return web.json_response({"value": value, "qr": qr})
             return web.json_response(store.mutate(x))
         except (

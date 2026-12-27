@@ -209,7 +209,7 @@ ${data.apps
   .map((a) => {
     const live = a.status === "active",
       valid = live || a.deadline > Date.now() / 1000;
-    return `<div class="paper"><div class="app">${icon(live ? "ok" : "mail")}<b>${esc(a.model || a.ua || "Ожидание клиента")}</b> ${esc(a.model ? a.ua : "")}<code>${esc(a.fmt)}</code></div>${live ? "Обновлено " + date(a.seen) : !valid ? "Срок приглашения истёк" : (a.status === "pending" ? "Заявка" : "Приглашение") + " до " + date(a.deadline)} — ${a.strict === 2 ? (a.status === "new" ? "Авто" : "Требуется согласие без HWID") : a.strict ? "HWID" : "Только токен"}<div class="actions">${valid && !live && a.status === "pending" ? btn("approve", "Подтвердить", a.id) : ""}${valid ? btn("export", "QR и ссылки", a.id) : ""}${btn("format", "Формат", a.id)}${btn("revoke", "Отозвать", a.id)}</div></div>`;
+    return `<div class="paper"><div class="app">${icon(live ? "ok" : "mail")}<b>${esc(a.model || a.ua || "Ожидание клиента")}</b> ${esc(a.model ? a.ua : "")}<code>${esc(a.fmt)}</code></div>${live ? "Обновлено " + date(a.seen) : !valid ? "Срок приглашения истёк" : (a.status === "pending" ? "Заявка" : "Приглашение") + " до " + date(a.deadline)} <small>${a.strict === 2 ? (a.status === "new" ? "Авто" : "Требуется согласие без HWID") : a.strict ? "HWID" : "Только токен"}</small><div class="actions">${valid && !live && a.status === "pending" ? btn("approve", "Подтвердить", a.id) : ""}${valid ? btn("export", "QR и ссылки", a.id) : ""}${btn("format", "Формат", a.id)}${btn("revoke", "Отозвать", a.id)}</div></div>`;
   })
   .join("")}
 <div class="actions">${btn("invite", "Ещё приложение", d.id)}${btn("rename_device", "Переименовать", d.id)}${btn("remove", "Удалить устройство", d.id)}</div></fieldset>`,
@@ -288,7 +288,7 @@ async function exportModal(id) {
   const options = a.status === "active" ? JSON.parse(current().profiles) : [];
   modal(
     "QR и ссылки",
-    `<label>Что передать<select id="variant"><option value="subscription">Подписка — HTTPS</option>${options.map((k) => `<option value="${k}">${esc(data.names[k])} — ${["tls", "reality"].includes(k) ? "VLESS" : "JSON"}</option>`).join("")}</select></label>
+    `<label>Что передать<select id="variant"><option value="subscription">Подписка (HTTPS)</option>${options.map((k) => `<option value="${k}">${esc(data.names[k])} (${["tls", "reality"].includes(k) ? "VLESS" : "JSON"})</option>`).join("")}</select></label>
  <div id="result" aria-live="polite"></div><p id="notice"></p>`,
   );
   const sel = $("#variant"),
@@ -395,7 +395,7 @@ async function action(op, id) {
     <div class="actions">${[1, 10, 50, 100].map((n) => `<button type="button" data-extra="${n}">+${n}</button>`).join("")}</div>
     <output id="balance"></output>
     <label>Устройства<input type="number" name="slots" min="1" max="100" required value="${a.slots}"></label>
-    <label>Окончание — Алматы<input type="datetime-local" name="expires" min="2000-01-01T00:00" max="2099-12-31T23:59" value="${expires}" ${a.id ? "required" : ""}></label>
+    <label>Окончание (Алматы)<input type="datetime-local" name="expires" min="2000-01-01T00:00" max="2099-12-31T23:59" value="${expires}" ${a.id ? "required" : ""}></label>
     ${a.id ? '<label>Добавить дней к сроку<input type="number" name="days" min="0" max="3650" value="0" required></label><div class="actions"><button type="button" data-days="7">+7 дней</button><button type="button" data-days="30">+30 дней</button><button type="button" data-days="90">+90 дней</button></div><output id="newend"></output>' : "<small>Без даты срок составит один месяц.</small>"}
     </fieldset>
     <div><fieldset><legend>В приложении</legend>
@@ -435,7 +435,7 @@ async function action(op, id) {
       $("#balance").textContent =
         "Расход " +
         ((a.up + a.down) / GiB).toFixed(2) +
-        " ГиБ — " +
+        " ГиБ. " +
         (remaining <= 0
           ? "Лимит исчерпан"
           : "Осталось " + remaining.toFixed(3) + " ГиБ");
@@ -443,7 +443,7 @@ async function action(op, id) {
         const t = Date.parse(fields.expires.value + ":00+05:00") / 1000;
         const days = Number(fields.days.value);
         $("#newend").textContent = Number.isFinite(t)
-          ? "Итог — " +
+          ? "Итог " +
             date(days ? Math.max(t, Date.now() / 1000) + days * 86400 : t)
           : "";
       }
@@ -463,7 +463,7 @@ async function action(op, id) {
   }
   const names = current() ? JSON.parse(current().profiles) : [];
   const plain = names.filter((n) => n === "tls" || n === "reality").length;
-  const formatField = `<label>Формат подписки<select name="fmt"><option value="auto" ${plain ? "" : "disabled"}>Авто — Forkray, v2rayNG, v2RayTun</option><option value="json">Xray JSON — ${names.length} из ${names.length}</option><option value="base64" ${plain ? "" : "disabled"}>Base64 — ${plain} из ${names.length}</option><option value="raw" ${plain ? "" : "disabled"}>Raw — ${plain} из ${names.length}</option></select></label><small>Авто выбирает Base64 для Forkray, v2rayNG и неизвестных клиентов, JSON для v2RayTun и Happ. JSON включает раздельные маршруты и автовыбор, если они разрешены. Если клиент не принимает JSON, выберите Base64 с обычными VLESS-ссылками.</small>`;
+  const formatField = `<label>Формат подписки<select name="fmt"><option value="auto" ${plain ? "" : "disabled"}>Авто (Forkray, v2rayNG, v2RayTun)</option><option value="json">Xray JSON (${names.length} из ${names.length})</option><option value="base64" ${plain ? "" : "disabled"}>Base64 (${plain} из ${names.length})</option><option value="raw" ${plain ? "" : "disabled"}>Raw (${plain} из ${names.length})</option></select></label><small>Авто выбирает Base64 для Forkray, v2rayNG и неизвестных клиентов, JSON для v2RayTun и Happ. JSON включает раздельные маршруты и автовыбор, если они разрешены. Если клиент не принимает JSON, выберите Base64 с обычными VLESS-ссылками.</small>`;
   if (op === "format") {
     modal(
       "Изменить формат",
@@ -482,7 +482,7 @@ async function action(op, id) {
     for (let i = 2; taken.has(name); i++) name = "Телефон-" + i;
     modal(
       op === "pair" ? "Добавить устройство" : "Ещё приложение на устройстве",
-      `${op === "pair" ? `<label>Устройство<input name="name" value="${name}" required maxlength="40"></label>` : ""}${formatField}<label>Проверка устройства<select name="strict"><option value="auto">Авто — согласовать отсутствие HWID</option><option value="required">Только с HWID</option></select></label><small>Когда приложение не сообщает HWID, выдача по ссылке потребует отдельного согласия.</small>`,
+      `${op === "pair" ? `<label>Устройство<input name="name" value="${name}" required maxlength="40"></label>` : ""}${formatField}<label>Проверка устройства<select name="strict"><option value="auto">Авто (согласовать отсутствие HWID)</option><option value="required">Только с HWID</option></select></label><small>Когда приложение не сообщает HWID, выдача по ссылке потребует отдельного согласия.</small>`,
       async (f) => {
         const r = await send({
           name: f.get("name"),
@@ -511,9 +511,9 @@ async function action(op, id) {
             }
             if (a.status === "pending") {
               waiting.textContent =
-                "Заявка — " +
+                "Заявка\n" +
                 (a.model || "Модель не указана") +
-                " — " +
+                "\n" +
                 a.ua +
                 "\nСверьте заявку с владельцем. ";
               const approve = document.createElement("button");
@@ -551,7 +551,7 @@ async function action(op, id) {
             }
             const remaining = Math.ceil(a.deadline - Date.now() / 1000);
             waiting.textContent =
-              "Ожидание приложения — " +
+              "Ожидание приложения " +
               Math.floor(remaining / 60) +
               ":" +
               String(remaining % 60).padStart(2, "0");
@@ -649,7 +649,7 @@ $("#inbox").onclick = async () => {
             .map((a) => {
               const d = data.devices.find((d) => d.id === a.did),
                 s = data.subs.find((s) => s.id === d.sid);
-              return `<fieldset><legend>${esc(s.alias || s.name)} / ${esc(d.name)}</legend><b>${esc(a.model || "Модель не указана")}</b><p>${esc(a.ua)} — ${a.strict === 2 ? "Без HWID" : "HWID"}</p>До ${date(a.deadline)}<div class="actions">${btn("approve", "Подтвердить", a.id)}${btn("revoke", "Отклонить", a.id)}</div></fieldset>`;
+              return `<fieldset><legend>${esc(s.alias || s.name)} / ${esc(d.name)}</legend><b>${esc(a.model || "Модель не указана")}</b><p>${esc(a.ua)} <small>${a.strict === 2 ? "Без HWID" : "HWID"}</p>До ${date(a.deadline)}<div class="actions">${btn("approve", "Подтвердить", a.id)}${btn("revoke", "Отклонить", a.id)}</div></fieldset>`;
             })
             .join("")
         : "<p>Новых заявок нет.</p>",

@@ -450,6 +450,6 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("subscription-userinfo", r.headers)
 
     def test_legacy_audit_display(self):
-        for code in (183, 8226, 8901):
-            self.s.log("invite " + chr(code) + " №1")
-            self.assertEqual(self.s.state()["events"][0]["msg"], "invite — №1")
+        for separator in (*map(chr, (183, 8226, 8901, 8212)), "-" * 2):
+            self.s.log("invite " + separator + " №1")
+            self.assertEqual(self.s.state()["events"][0]["msg"], "invite №1")
