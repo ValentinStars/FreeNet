@@ -453,3 +453,37 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         for separator in (*map(chr, (183, 8226, 8901, 8212)), "-" * 2):
             self.s.log("invite " + separator + " №1")
             self.assertEqual(self.s.state()["events"][0]["msg"], "invite №1")
+
+    async def test_incy_desktop_subscription(self):
+        import base64
+
+        s = self.s
+        inv = s.mutate(dict(op="invite", id=1, fmt="auto", strict="auto"))
+        path = inv["url"].split(".org")[1]
+        h = {
+            "User-Agent": "INCY/3.9.11/windows 11 Dalvik/21.0.12+8-LTS",
+            "X-HWID": "desktop123",
+        }
+        pending = await self.c.get(path, headers=h)
+        (profile,) = await pending.json()
+        self.assertEqual(profile["inbounds"], [])
+        self.assertEqual([o["protocol"] for o in profile["outbounds"]], ["blackhole"])
+        self.assertIn("Дождитесь", profile["remarks"])
+        self.assertFalse(desired(s))
+        s.mutate(dict(op="approve", id=inv["appId"]))
+        response = await self.c.get(path, headers=h)
+        self.assertEqual(
+            base64.b64decode(response.headers["profile-description"][7:]).decode(),
+            "Тест",
+        )
+        items = await response.json()
+        self.assertEqual(len(items), 5)
+        self.assertTrue(all("inbounds" in i and "outbounds" in i for i in items))
+        mismatch = await self.c.get(path, headers={**h, "X-HWID": "another456"})
+        self.assertEqual(mismatch.headers["X-FreeNet-Status"], "device")
+        self.assertEqual(
+            (await mismatch.json())[0]["outbounds"][0]["protocol"], "blackhole"
+        )
+        s.mutate(dict(op="format", id=inv["appId"], fmt="base64"))
+        plain = await self.c.get(path, headers=h)
+        self.assertEqual(len(base64.b64decode(await plain.text()).splitlines()), 2)

@@ -463,7 +463,7 @@ async function action(op, id) {
   }
   const names = current() ? JSON.parse(current().profiles) : [];
   const plain = names.filter((n) => n === "tls" || n === "reality").length;
-  const formatField = `<label>Формат подписки<select name="fmt"><option value="auto" ${plain ? "" : "disabled"}>Авто (Forkray, v2rayNG, v2RayTun)</option><option value="json">Xray JSON (${names.length} из ${names.length})</option><option value="base64" ${plain ? "" : "disabled"}>Base64 (${plain} из ${names.length})</option><option value="raw" ${plain ? "" : "disabled"}>Raw (${plain} из ${names.length})</option></select></label><small>Авто выбирает Base64 для Forkray, v2rayNG и неизвестных клиентов, JSON для v2RayTun и Happ. JSON включает раздельные маршруты и автовыбор, если они разрешены. Если клиент не принимает JSON, выберите Base64 с обычными VLESS-ссылками.</small>`;
+  const formatField = `<label>Формат подписки<select name="fmt"><option value="auto" ${plain ? "" : "disabled"}>Авто (Forkray, v2rayNG, v2RayTun, INCY)</option><option value="json">Xray JSON (${names.length} из ${names.length})</option><option value="base64" ${plain ? "" : "disabled"}>Base64 (${plain} из ${names.length})</option><option value="raw" ${plain ? "" : "disabled"}>Raw (${plain} из ${names.length})</option></select></label><small>Авто выбирает Base64 для Forkray, v2rayNG и неизвестных клиентов, JSON для v2RayTun, INCY и Happ. JSON включает раздельные маршруты и автовыбор, если они разрешены. Если клиент не принимает JSON, выберите Base64 с обычными VLESS-ссылками.</small>`;
   if (op === "format") {
     modal(
       "Изменить формат",

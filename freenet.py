@@ -86,7 +86,11 @@ def choose_format(fmt, headers):
     if fmt != "auto":
         return fmt
     agent = headers.get("User-Agent", "").lower()
-    return "json" if agent.startswith(("v2raytun", "happ/", "happ ")) else "base64"
+    return (
+        "json"
+        if agent.startswith(("v2raytun", "happ/", "happ ", "incy/"))
+        else "base64"
+    )
 
 
 AUDIT_SEPARATORS = re.compile(r" (?:[\u00b7\u2022\u22c5\u2014]|-{2}) ")
@@ -126,6 +130,7 @@ def metadata(title, note, refresh=1):
     return {
         "profile-title": "base64:" + b64(title),
         "announce": "base64:" + b64(note),
+        "profile-description": "base64:" + b64(note),
         "profile-update-interval": str(refresh),
         "Content-Disposition": "attachment; filename=FreeNet; filename*=UTF-8''"
         + quote(title, safe=""),
@@ -143,6 +148,7 @@ def notice(code, fmt, title=BRAND):
             [
                 dict(
                     remarks=label,
+                    inbounds=[],
                     outbounds=[dict(protocol="blackhole", tag="blocked", settings={})],
                 )
             ],
