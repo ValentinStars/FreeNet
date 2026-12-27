@@ -324,3 +324,39 @@ small {
     padding: 12px;
   }
 }
+img.avatar {
+  display: inline-block;
+  vertical-align: middle;
+  width: 42px;
+  height: 42px;
+  margin: 0 10px 4px 0;
+  border: 2px inset white;
+}
+img.poster {
+  width: 100%;
+  height: 148px;
+  object-fit: cover;
+  object-position: 50% 20%;
+  border: 2px inset white;
+  margin: 0 0 20px;
+}
+img.exportqr {
+  width: min(100%, 355px);
+  max-height: 46vh;
+  object-fit: contain;
+}
+#value {
+  font: 12px monospace;
+  overflow-wrap: anywhere;
+}
+img.exportqr {
+  cursor: zoom-in;
+}
+dialog:has(.exportqr.large) {
+  width: min(92vw, 900px);
+}
+img.exportqr.large {
+  width: min(86vw, 740px);
+  max-height: 82vh;
+  cursor: zoom-out;
+}

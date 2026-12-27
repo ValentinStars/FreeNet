@@ -164,3 +164,67 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         self.s.mutate(dict(op="toggle", id=1))
         with self.assertRaises(ValueError):
             self.s.mutate(dict(op="invite", id=1, fmt="base64", strict=True))
+
+    async def test_export_only_approved_and_allowed(self):
+        s = self.s
+        invite = s.mutate(dict(op="invite", id=1, fmt="base64", strict=True))
+        app_id = invite["appId"]
+        self.assertEqual(s.export(app_id, "subscription"), invite["url"])
+        with self.assertRaises(ValueError):
+            s.export(app_id, "tls")
+        await self.c.get(
+            invite["url"].split(".org")[1], headers={"X-HWID": "testphone123"}
+        )
+        s.mutate(dict(op="approve", id=app_id))
+        s.mutate(
+            dict(
+                op="edit",
+                id=1,
+                quota=203,
+                slots=1,
+                profiles=["tls"],
+                title="test",
+                note="",
+            )
+        )
+        self.assertTrue(s.export(app_id, "tls").startswith("vless://"))
+        with self.assertRaises(ValueError):
+            s.export(app_id, "reality")
+        s.mutate(dict(op="revoke", id=app_id))
+        with self.assertRaises(ValueError):
+            s.export(app_id, "subscription")
+
+    async def test_qr_roundtrip(self):
+        import base64
+
+        from freenet import qr_svg
+
+        link, _ = await self.enroll()
+        reopened = Store(self.s.path)
+        self.addCleanup(reopened.db.close)
+        reopened.cfg = CFG
+        reopened.ready = True
+        self.assertEqual(reopened.export(1, "subscription").split(".org")[1], link)
+        for name in ["subscription", *NAMES]:
+            text = reopened.export(1, name)
+            svg = base64.b64decode(qr_svg(text))
+            self.assertIn(b"<svg", svg)
+            if shutil.which("rsvg-convert") and shutil.which("ZXingReader"):
+                import re
+
+                modules = int(re.search(rb'width="(\d+)mm"', svg)[1])
+                png = subprocess.run(
+                    ["rsvg-convert", "-b", "white", "-w", str(modules * 7)],
+                    input=svg,
+                    capture_output=True,
+                    check=True,
+                ).stdout
+                with tempfile.NamedTemporaryFile(suffix=".png") as file:
+                    file.write(png)
+                    file.flush()
+                    result = subprocess.run(
+                        ["ZXingReader", "-bytes", "-formats", "QRCode", file.name],
+                        capture_output=True,
+                        check=True,
+                    )
+                self.assertTrue(result.stdout.rstrip(b"\n") == text.encode(), name)

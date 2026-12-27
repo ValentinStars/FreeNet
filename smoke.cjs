@@ -5,10 +5,14 @@ const { chromium } = require("playwright-core"),
   cp = require("child_process");
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "fn-smoke-"));
-  const proc = cp.spawn(".venv/bin/python", ["freenet.py"], {
-    env: { ...process.env, FREENET_HOME: dir, FREENET_PORT: "19978" },
-    stdio: "inherit",
-  });
+  const proc = cp.spawn(
+    process.env.PYTHON || ".venv/bin/python",
+    ["freenet.py"],
+    {
+      env: { ...process.env, FREENET_HOME: dir, FREENET_PORT: "19978" },
+      stdio: "inherit",
+    },
+  );
   let browser;
   try {
     browser = await chromium.launch({
@@ -43,7 +47,7 @@ const { chromium } = require("playwright-core"),
     await p.click("[data-op=invite]");
     await p.click("#modal form button");
     await p.waitForSelector("#url");
-    if (!(await p.locator("img").evaluate((i) => i.naturalWidth > 0)))
+    if (!(await p.locator("dialog img").evaluate((i) => i.naturalWidth > 0)))
       throw Error("QR failed");
     const link = new URL(await p.inputValue("#url"));
     const res = await fetch("http://127.0.0.1:19979" + link.pathname, {
@@ -54,6 +58,13 @@ const { chromium } = require("playwright-core"),
     await p.waitForFunction(() =>
       document.querySelector("#waiting").textContent.includes("Подтверждено"),
     );
+    await p.click("#close");
+    if (process.env.FN_PREVIEW)
+      await p.screenshot({ path: process.env.FN_PREVIEW, fullPage: true });
+    await p.click("[data-op=export]");
+    await p.waitForSelector("#value");
+    if (new URL(await p.inputValue("#value")).pathname !== link.pathname)
+      throw Error("URL mismatch");
     await p.click("#close");
     await p.setViewportSize({ width: 360, height: 750 });
     if (await p.evaluate(() => document.body.scrollWidth > innerWidth))

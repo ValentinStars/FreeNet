@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import calendar
 import hashlib
 import hmac
@@ -55,6 +56,12 @@ def label(s):
         "Имя до 40 символов, без пробелов",
     )
     return s
+
+
+def qr_svg(text):
+    buf = io.BytesIO()
+    qrcode.make(text, image_factory=qrcode.image.svg.SvgPathImage).save(buf)
+    return b64(buf.getvalue().decode())
 
 
 class Store:
@@ -121,6 +128,49 @@ class Store:
             default=DEFAULT,
             ready=self.ready,
         )
+
+    def token_for(self, uid):
+        raw = hmac.digest(self.binding, b"freenet-url-v1\0" + uid.encode(), "sha256")
+        return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+    def subscription_url(self, name, token):
+        return "https://" + self.cfg["host"] + "/freenet/" + quote(name) + "/" + token
+
+    def export(self, app_id, profile):
+        a = self.db.execute(
+            """select a.*,s.* from apps a join devices d on d.id=a.did
+                             join subs s on s.id=d.sid where a.id=?""",
+            (app_id,),
+        ).fetchone()
+        check(
+            a
+            and a["enabled"]
+            and a["until"] > now()
+            and a["up"] + a["down"] < a["quota"],
+            "Нет активной подписки",
+        )
+        if profile == "subscription":
+            check(
+                a["status"] == "active" or a["deadline"] > now(), "Приглашение истекло"
+            )
+            token = self.token_for(a["uid"])
+            check(
+                hmac.compare_digest(a["token"], digest(token)),
+                "Старая ссылка. Создайте новое приглашение.",
+            )
+            return self.subscription_url(a["name"], token)
+        check(
+            a["status"] == "active" and self.ready,
+            "Сначала подтвердите приложение и проверьте Xray",
+        )
+        check(
+            profile in NAMES and profile in json.loads(a["profiles"]),
+            "Профиль не разрешён",
+        )
+        if profile in ("tls", "reality"):
+            return render(self.cfg, a["uid"], [profile], "raw")
+        obj = json.loads(render(self.cfg, a["uid"], [profile], "json"))[0]
+        return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
     def mutate(self, x):
         op = x["op"]
@@ -206,31 +256,21 @@ class Store:
                     and s["up"] + s["down"] < s["quota"],
                     "Сначала активируйте подписку и проверьте лимит",
                 )
-                token = secrets.token_urlsafe(32)
+                uid = str(uuid.uuid4())
+                token = self.token_for(uid)
                 cursor = q(
                     "insert into apps(did,token,uid,fmt,strict,deadline,status) values(?,?,?,?,?,?,'new')",
                     (
                         id,
                         digest(token),
-                        str(uuid.uuid4()),
+                        uid,
                         x["fmt"],
                         x["strict"],
                         now() + 300,
                     ),
                 )
-                url = (
-                    "https://"
-                    + self.cfg["host"]
-                    + "/freenet/"
-                    + quote(s["name"])
-                    + "/"
-                    + token
-                )
-                buf = io.BytesIO()
-                qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage).save(buf)
-                result.update(
-                    appId=cursor.lastrowid, url=url, qr=b64(buf.getvalue().decode())
-                )
+                url = self.subscription_url(s["name"], token)
+                result.update(appId=cursor.lastrowid, url=url, qr=qr_svg(url))
             elif op == "approve":
                 check(
                     q(
@@ -374,6 +414,13 @@ def app(store, admin=False, admin_port=19798):
         try:
             x = await req.json()
             check(isinstance(x, dict))
+            if x.get("op") == "export":
+                app_id = int(x["id"])
+                value = store.export(app_id, x["profile"])
+                qr = await asyncio.to_thread(qr_svg, value)
+                with store.db:
+                    store.log("Экспорт · №" + str(app_id))
+                return web.json_response({"value": value, "qr": qr})
             return web.json_response(store.mutate(x))
         except (
             ValueError,
@@ -401,7 +448,7 @@ def app(store, admin=False, admin_port=19798):
     if admin:
         site.router.add_get("/api", api)
         site.router.add_post("/api", api)
-        for p in ["/", "/ui.js", "/ui.css"]:
+        for p in ["/", "/ui.js", "/ui.css", "/vepene.png"]:
             site.router.add_get(p, static)
     else:
         site.router.add_get(

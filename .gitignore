@@ -12,3 +12,12 @@ __pycache__/
 *.tar*
 state/
 backups/
+*.gpg
+*.tar
+*.crt
+*.p12
+*.ovpn
+*.env
+*.conf
+node_modules/
+!.github/

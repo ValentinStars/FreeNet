@@ -89,14 +89,14 @@ function draw() {
      (
        a,
      ) => `<div class="paper">${esc(a.ua || "Ожидание клиента")} · ${esc(a.model)} · ${a.fmt} · ${a.strict ? "HWID" : "Только токен"}
-${a.status === "active" ? "Подтверждено · обновлено " + date(a.seen) : a.deadline < Date.now() / 1000 ? "Приглашение истекло" : "До " + date(a.deadline)} <div class="actions">${a.status === "pending" && a.deadline > Date.now() / 1000 ? btn("approve", "Подтвердить", a.id) : ""}${btn("revoke", "Отозвать", a.id)}</div></div>`,
+${a.status === "active" ? "Подтверждено · обновлено " + date(a.seen) : a.deadline < Date.now() / 1000 ? "Приглашение истекло" : "До " + date(a.deadline)} <div class="actions">${a.status === "pending" && a.deadline > Date.now() / 1000 ? btn("approve", "Подтвердить", a.id) : ""}${a.status === "active" || a.deadline > Date.now() / 1000 ? btn("export", "QR и ссылки", a.id) : ""}${btn("revoke", "Отозвать", a.id)}</div></div>`,
    )
    .join("")}
  <div class="actions">${btn("invite", "＋ Приложение", d.id)}${btn("remove", "Удалить устройство", d.id)}</div></fieldset>`,
    )
    .join("")}
  ${ds.length < s.slots ? btn("device", "＋ Устройство", s.id) : ""}
- <h3>Карточка подписки</h3><div class="paper"><b>${esc(s.title)}</b>\n${esc(s.note)}\n\n${JSON.parse(
+ <h3>Карточка подписки</h3><div class="paper"><img class="avatar" src="/vepene.png" alt=""><b>${esc(s.title)}</b>\n${esc(s.note)}\n\n${JSON.parse(
    s.profiles,
  )
    .map((k) => esc(data.names[k]))
@@ -149,7 +149,78 @@ function modal(title, body, save) {
     };
   dlg.showModal();
 }
+async function copyValue(input, button) {
+  try {
+    await navigator.clipboard.writeText(input.value);
+    button.textContent = "Скопировано";
+  } catch {
+    input.focus();
+    input.select();
+    button.textContent = "Нажмите Ctrl+C";
+  }
+}
+async function exportModal(id) {
+  const a = data.apps.find((x) => x.id === id);
+  const options = a.status === "active" ? JSON.parse(current().profiles) : [];
+  modal(
+    "QR и ссылки",
+    `<label>Что передать<select id="variant"><option value="subscription">Подписка · HTTPS</option>${options.map((k) => `<option value="${k}">${esc(data.names[k])} · ${["tls", "reality"].includes(k) ? "VLESS" : "JSON"}</option>`).join("")}</select></label>
+ <div id="result" aria-live="polite"></div><p id="notice"></p>`,
+  );
+  const sel = $("#variant"),
+    out = $("#result");
+  let n = 0;
+  sel.onchange = async () => {
+    const version = ++n,
+      profile = sel.value;
+    out.textContent = "Подготовка…";
+    $("#notice").textContent =
+      profile === "subscription"
+        ? "Персональная ссылка. Не публикуйте её и QR-код."
+        : "Прямой профиль содержит рабочий ключ. Он не проверяет HWID при импорте. Для JSON используйте совместимый клиент.";
+    try {
+      const { value, qr } = await api({ op: "export", id, profile });
+      if (version !== n || !out.isConnected) return;
+      const ext =
+        profile === "subscription" || value.startsWith("vless:")
+          ? "txt"
+          : "json";
+      out.innerHTML = `<img class="exportqr" alt="QR для импорта" src="data:image/svg+xml;base64,${qr}"><textarea aria-label="Данные импорта" id="value" readonly rows="2"></textarea><div class="actions"><button type="button" id="copy">Копировать</button><button type="button" id="save">Сохранить .${ext}</button><button type="button" id="svg">Сохранить QR</button></div>`;
+      $("#value").value = value;
+      const picture = out.querySelector("img");
+      picture.title = "Нажмите для увеличения";
+      picture.onclick = () => picture.classList.toggle("large");
+      $("#copy").onclick = (e) => copyValue($("#value"), e.currentTarget);
+      function save(blob, extension) {
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = "FreeNet-" + profile + "." + extension;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      }
+      $("#save").onclick = () =>
+        save(new Blob([value], { type: "text/plain" }), ext);
+      $("#svg").onclick = () =>
+        save(
+          new Blob(
+            [
+              atob(qr).replace(
+                "<path ",
+                '<rect width="100%" height="100%" fill="white"/><path ',
+              ),
+            ],
+            { type: "image/svg+xml" },
+          ),
+          "svg",
+        );
+    } catch (e) {
+      if (version === n) out.textContent = e.message;
+    }
+  };
+  await sel.onchange();
+}
 async function action(op, id) {
+  if (op === "export") return exportModal(id);
   if (op === "select") {
     selected = id;
     return draw();
@@ -273,8 +344,7 @@ async function action(op, id) {
         }
         watch();
         $("#copy").onclick = async (e) => {
-          await navigator.clipboard.writeText(r.url);
-          e.target.textContent = "Скопировано";
+          await copyValue($("#url"), e.currentTarget);
         };
       },
     );
