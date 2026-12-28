@@ -594,8 +594,7 @@ $("#auth").onsubmit = (e) => {
 $("#exit").onclick = () => location.reload();
 $("#add").onclick = () => action("create", 0);
 $("#refresh").onclick = () => refresh().catch(error);
-$("#logs").onclick = () =>
-  modal("Журнал", `<div class="paper">${journal(80)}</div>`);
+$("#logs").onclick = openJournal;
 $("#about").onclick = () =>
   modal(
     "Валентикас Вепене 98",
@@ -872,3 +871,224 @@ $("#monitor").onclick = () => {
   run.onclick = () => load(true);
   load();
 };
+
+function openJournal() {
+  modal(
+    "Журнал FreeNet",
+    `<div id="traffic">
+ <div class="actions logtabs"><button type="button" data-tab="vpn">${icon("pc")}Соединения</button><button type="button" data-tab="sub">${icon("mail")}Подписки</button><button type="button" data-tab="audit">${icon("book")}Действия</button></div>
+ <div class="actions logtools"><input type="search" id="term" aria-label="Поиск по журналу" placeholder="Имя, устройство, IP, адрес или порт">
+ <select id="kind" aria-label="Вход"><option value="">Все входы</option><option value="tls">TLS</option><option value="reality">REALITY</option></select>
+ <select id="net" aria-label="Фильтр событий"><option value="">Все события</option><option>TCP</option><option>UDP</option><option>Блокировка</option><option>Без метки</option></select>
+ <button type="button" id="freeze">Пауза</button></div>
+ <div id="lognote" role="status"></div><div class="paper" id="logtable"></div>
+ <div class="actions"><button type="button" id="prevlog">Назад</button><span id="logcount"></span><button type="button" id="nextlog">Далее</button><button type="button" id="copylog">Копировать запись</button></div>
+ <fieldset id="logdetail"></fieldset><small>Время Алматы. До 800 строк Xray за сутки. Метка указывает на ключ приложения, его копии неразличимы. Точный профиль и путь внутри HTTPS в журнале Xray не видны.</small></div>`,
+  );
+  const root = $("#traffic"),
+    table = $("#logtable"),
+    detail = $("#logdetail"),
+    search = $("#term"),
+    kind = $("#kind"),
+    net = $("#net"),
+    freeze = $("#freeze");
+  let tab = "vpn",
+    page = 0,
+    events = [],
+    audit = [],
+    paused = false,
+    choice = 0,
+    summary = "",
+    warning = "",
+    tick,
+    serial = 0;
+  const stamp = (t) =>
+    new Date(t).toLocaleString("ru-RU", {
+      timeZone: "Asia/Almaty",
+      dateStyle: "short",
+      timeStyle: "medium",
+    });
+  function paint() {
+    const text = search.value.toLowerCase().trim(),
+      isVpn = tab === "vpn";
+    for (const b of root.querySelectorAll("[data-tab]"))
+      b.classList.toggle("selected", b.dataset.tab === tab);
+    kind.hidden = net.hidden = !isVpn;
+    const list = (tab === "audit" ? audit : events).filter((a) => {
+      if (
+        isVpn &&
+        (a.kind === "sub" ||
+          (kind.value && a.kind !== kind.value) ||
+          (net.value && ![a.proto, a.status, a.device].includes(net.value)))
+      )
+        return false;
+      if (tab === "sub" && a.kind !== "sub") return false;
+      return (
+        !text ||
+        Object.values(a).join(" ").toLowerCase().includes(text) ||
+        stamp(a.time).includes(text)
+      );
+    });
+    const size = 75;
+    page = Math.max(0, Math.min(page, Math.ceil(list.length / size) - 1));
+    const shown = list.slice(page * size, page * size + size);
+    const head =
+      tab === "audit"
+        ? ["Дата и время", "Действие"]
+        : [
+            "Дата и время",
+            "Подписка",
+            "Устройство",
+            "IP клиента",
+            "Вход",
+            "Протокол",
+            "Назначение",
+            "Результат",
+          ];
+    const fields = (a) =>
+      tab === "audit"
+        ? [stamp(a.time), a.msg]
+        : [
+            stamp(a.time),
+            a.owner,
+            a.device + (a.app ? " №" + a.app : ""),
+            a.ip || "Нет данных",
+            a.entry,
+            a.proto,
+            a.target,
+            a.status,
+          ];
+    $("#lognote").textContent =
+      (paused ? "Пауза" : "Обновление каждые 5 секунд") +
+      (warning && isVpn ? " / " + warning : "");
+    $("#logcount").textContent = shown.length
+      ? page * size +
+        1 +
+        "…" +
+        (page * size + shown.length) +
+        " из " +
+        list.length
+      : "Записей нет";
+    $("#prevlog").disabled = page === 0;
+    $("#nextlog").disabled = (page + 1) * size >= list.length;
+    $("#copylog").disabled = !shown.length;
+    table.innerHTML = `<table><thead><tr>${head.map((h) => "<th>" + h + "</th>").join("")}</tr></thead><tbody>${shown
+      .map(
+        (a, i) =>
+          `<tr tabindex="0" data-line="${i}" class="${a.route === "blocked" ? "denied" : ""}">${fields(
+            a,
+          )
+            .map((v) => `<td title="${esc(v)}">${esc(v)}</td>`)
+            .join("")}</tr>`,
+      )
+      .join("")}</tbody></table>`;
+    function select(index) {
+      choice = index;
+      const a = shown[index];
+      table
+        .querySelectorAll("[data-line]")
+        .forEach((tr, i) => tr.classList.toggle("picked", i === index));
+      if (!a) {
+        summary = "";
+        detail.textContent = "По текущим фильтрам записей нет.";
+        return;
+      }
+      const pairs = head.map((h, i) => [h, fields(a)[i]]);
+      if (tab !== "audit")
+        pairs.push(
+          ["Модель", a.model || "Нет данных"],
+          ["Порт клиента", a.srcPort || "Нет данных"],
+          ["Маршрут", a.route],
+          [isVpn ? "Возможные профили" : "Формат", a.profile],
+        );
+      summary = pairs.map(([h, v]) => h + "  " + v).join("\n");
+      detail.innerHTML =
+        "<legend>Сведения</legend>" +
+        pairs
+          .map(([h, v]) => `<div><small>${esc(h)}</small>${esc(v)}</div>`)
+          .join("");
+    }
+    select(shown[choice] ? choice : 0);
+    table.onclick = (e) => {
+      const tr = e.target.closest("[data-line]");
+      if (tr) {
+        paused = true;
+        freeze.textContent = "Продолжить";
+        select(+tr.dataset.line);
+        $("#lognote").textContent = "Пауза";
+      }
+    };
+    table.onkeydown = (e) => {
+      if (e.key === "Enter") e.target.click();
+    };
+  }
+  async function refreshLogs() {
+    clearTimeout(tick);
+    const id = ++serial;
+    if (!root.isConnected || !dlg.open) return;
+    if (!paused && !document.hidden) {
+      try {
+        if (tab === "audit") {
+          const r = await api();
+          if (id !== serial || !root.isConnected) return;
+          audit = r.events.map((x) => ({
+            time: x.t * 1000,
+            msg: x.msg.replace(/^\w+/, (w) => ops[w] || w),
+          }));
+        } else {
+          const r = await api({ op: "connections" });
+          if (id !== serial || !root.isConnected) return;
+          events = r.events;
+          warning = r.warning;
+        }
+        if (!paused) paint();
+      } catch (err) {
+        if (root.isConnected) $("#lognote").textContent = err.message;
+      }
+    }
+    if (id === serial && root.isConnected) tick = setTimeout(refreshLogs, 5000);
+  }
+  function reset() {
+    page = choice = table.scrollTop = 0;
+    paint();
+  }
+  root.querySelectorAll("[data-tab]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        tab = b.dataset.tab;
+        paused = false;
+        freeze.textContent = "Пауза";
+        reset();
+        refreshLogs();
+      }),
+  );
+  search.oninput = kind.onchange = net.onchange = reset;
+  freeze.onclick = () => {
+    paused = !paused;
+    freeze.textContent = paused ? "Продолжить" : "Пауза";
+    paint();
+    refreshLogs();
+  };
+  for (const [id, dir] of [
+    ["#prevlog", -1],
+    ["#nextlog", 1],
+  ])
+    $(id).onclick = () => {
+      paused = true;
+      freeze.textContent = "Продолжить";
+      page += dir;
+      choice = table.scrollTop = 0;
+      paint();
+    };
+  $("#copylog").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(summary);
+      $("#lognote").textContent = "Запись скопирована";
+    } catch {
+      $("#lognote").textContent = "Выделите сведения и нажмите Ctrl+C";
+    }
+  };
+  search.focus();
+  paint();
+  refreshLogs();
+}

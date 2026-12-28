@@ -74,6 +74,19 @@ const { chromium } = require("playwright-core"),
       document.querySelector("#waiting").textContent.includes("Подтверждено"),
     );
     await p.click("#close");
+    await p.click("#logs");
+    await p.click('[data-tab="sub"]');
+    await p.waitForSelector('#logtable td:has-text("Телефон")');
+    await p.fill("#term", "минер");
+    await p.click("#logtable tbody tr:first-child");
+    if (
+      (await p.innerText("#logdetail")).includes(link.pathname.split("/").pop())
+    )
+      throw Error("secret in journal");
+    await p.waitForSelector('#freeze:has-text("Продолжить")');
+    await p.click('[data-tab="audit"]');
+    await p.waitForSelector('#logtable td:has-text("Подтверждение")');
+    await p.click("#close");
     if (process.env.FN_PREVIEW)
       await p.screenshot({ path: process.env.FN_PREVIEW, fullPage: true });
     cp.execFileSync(process.env.PYTHON || ".venv/bin/python", [

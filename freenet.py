@@ -20,6 +20,7 @@ import qrcode
 import qrcode.image.svg
 from aiohttp import web
 
+from connections import Connections
 from monitor import Monitor
 from profiles import NAMES, b64, render
 
@@ -227,6 +228,7 @@ class Store:
                 self.db.execute("pragma user_version=2")
 
         self.monitor = Monitor(self)
+        self.connections = Connections(self)
 
     def rows(self, sql, *args):
         return [dict(r) for r in self.db.execute(sql, args)]
@@ -295,6 +297,17 @@ class Store:
             return render(self.cfg, a["uid"], [profile], "raw")
         obj = json.loads(render(self.cfg, a["uid"], [profile], "json"))[0]
         return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+
+    def subject(self, op, ident):
+        if op in ("approve", "revoke", "format", "export"):
+            sql = """select s.name, d.name from subs s join devices d on s.id=d.sid
+                    join apps a on a.did=d.id where a.id=?"""
+        elif op in ("device", "invite", "pair", "remove", "rename_device"):
+            sql = "select s.name,d.name from devices d join subs s on d.sid=s.id where d.id=?"
+        else:
+            sql = "select name from subs where id=?"
+        row = self.db.execute(sql, (ident,)).fetchone()
+        return " / ".join(row) if row else ""
 
     def mutate(self, x):
         op = x["op"]
@@ -405,7 +418,7 @@ class Store:
                         (id, label(x["name"].strip())),
                     ).lastrowid
                     if op == "device":
-                        self.log(f"device №{id}")
+                        self.log(f"device {self.subject(op, id)} №{id}")
                         return result
                 if op == "format":
                     row = q("select did from apps where id=?", (id,)).fetchone()
@@ -432,7 +445,7 @@ class Store:
                 )
                 if op == "format":
                     q("update apps set fmt=? where id=?", (x["fmt"], app_id))
-                    self.log(f"Формат {x['fmt']} №{app_id}")
+                    self.log(f"Формат {x['fmt']} {self.subject(op, app_id)} №{app_id}")
                     return result
                 q("delete from apps where status!='active' and deadline<=?", (now(),))
                 check(
@@ -493,8 +506,14 @@ class Store:
                     "reset": "update subs set up=0,down=0 where id=?",
                 }
                 check(op in sql)
+                before = self.subject(op, id)
                 check(q(sql[op], (id,)).rowcount)
-            self.log(f"{op} №{id}")
+            owner = (
+                before
+                if op in ("revoke", "remove", "delete_empty", "toggle", "reset")
+                else self.subject(op, id)
+            )
+            self.log(f"{op} {owner} №{id}")
         self.changed.set()
         return result
 
@@ -509,8 +528,13 @@ class Store:
         if not a:
             return notice("invalid", choose_format("auto", h))
         fmt = choose_format(a["fmt"], h)
+
+        def report(code, title=BRAND):
+            self.connections.request(a, h, MESSAGES[code][0], fmt)
+            return notice(code, fmt, title)
+
         if a["status"] != "active" and a["deadline"] <= now():
-            return notice("expired", fmt)
+            return report("expired")
         hw = h.get("X-HWID", "")
         if (
             (hw or a["strict"] == 1)
@@ -518,7 +542,7 @@ class Store:
             and not re.fullmatch("[a-zA-Z0-9_=.:-]{6,160}", hw)
         ):
             self.monitor.record(a["id"], False)
-            return notice("device" if a["hw"] else "hwid", fmt)
+            return report("device" if a["hw"] else "hwid")
         proof = (
             hmac.digest(self.binding, (token + hw).encode(), "sha256").hex()
             if a["strict"] and hw
@@ -526,13 +550,13 @@ class Store:
         )
         if a["status"] != "new" and not hmac.compare_digest(proof, a["hw"]):
             self.monitor.record(a["id"], False)
-            return notice("device", fmt)
+            return report("device")
         if not a["enabled"]:
-            return notice("paused", fmt)
+            return report("paused")
         if now() >= a["until"]:
-            return notice("ended", fmt)
+            return report("ended")
         if a["up"] + a["down"] >= a["quota"]:
-            return notice("quota", fmt)
+            return report("quota")
         if a["status"] == "new":
             with self.db:
                 self.db.execute(
@@ -551,8 +575,9 @@ class Store:
                 )
                 self.log("Заявка " + name)
         if a["status"] != "active":
-            return notice("pending", fmt, a["title"])
+            return report("pending", a["title"])
         if not self.ready:
+            self.connections.request(a, h, "Xray недоступен", fmt)
             raise web.HTTPServiceUnavailable(text="Xray offline")
         fmt = choose_format(a["fmt"], h)
         body = render(self.cfg, a["uid"], json.loads(a["profiles"]), fmt)
@@ -561,6 +586,7 @@ class Store:
                 "update apps set seen=? where id=? and seen<?",
                 (now(), a["id"], now() - 60),
             )
+        self.connections.request(a, h, "Профили выданы", fmt)
         self.monitor.record(a["id"], True)
         headers = metadata(a["title"], a["note"], a["refresh"])
         headers["subscription-userinfo"] = (
@@ -627,6 +653,8 @@ def app(store, admin=False, admin_port=19798):
         try:
             x = await req.json()
             check(isinstance(x, dict))
+            if x.get("op") == "connections":
+                return web.json_response(await store.connections.snapshot())
             if x.get("op") == "monitor":
                 days = int(x.get("days", 1))
                 check(days in (1, 7, 30))
@@ -638,7 +666,7 @@ def app(store, admin=False, admin_port=19798):
                 value = store.export(app_id, x["profile"])
                 qr = await asyncio.to_thread(qr_svg, value)
                 with store.db:
-                    store.log("Экспорт №" + str(app_id))
+                    store.log(f"Экспорт {store.subject('export', app_id)} №{app_id}")
                 return web.json_response({"value": value, "qr": qr})
             return web.json_response(store.mutate(x))
         except (
@@ -726,6 +754,16 @@ async def main():
         await web.TCPSite(runner, "127.0.0.1", port).start()
     from engine import supervise
 
+    tray_path = store.path / "journal.sock"
+    tray = None
+    if hasattr(asyncio, "start_unix_server"):
+        try:
+            tray = await asyncio.start_unix_server(
+                store.connections.send, path=str(tray_path)
+            )
+            tray_path.chmod(0o600)
+        except OSError:
+            print("FreeNet tray socket unavailable", flush=True)
     worker = asyncio.create_task(store.monitor.run())
     try:
         if (store.path / "live.json").exists():
@@ -735,6 +773,9 @@ async def main():
         else:
             await supervise(store)
     finally:
+        if tray:
+            tray.close()
+            await tray.wait_closed()
         worker.cancel()
         await asyncio.gather(worker, return_exceptions=True)
 

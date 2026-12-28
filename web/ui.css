@@ -636,3 +636,87 @@ dialog:has(#network) {
     max-width: calc(96vw - 24px);
   }
 }
+dialog:has(#traffic) {
+  width: 1200px;
+}
+#traffic .selected {
+  background: navy;
+  color: white;
+}
+#traffic .logtools input {
+  flex: 1;
+  min-width: 185px;
+  margin: 0;
+}
+#traffic .logtools select {
+  width: auto;
+  margin: 0;
+}
+#lognote {
+  color: navy;
+  font-size: 12px;
+}
+#logtable {
+  height: clamp(175px, 42vh, 500px);
+  padding: 2px;
+}
+#logtable th {
+  position: sticky;
+  top: 0;
+  color: black;
+  z-index: 1;
+}
+#logtable td {
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font:
+    12px/2 Tahoma,
+    Arial,
+    sans-serif;
+  cursor: pointer;
+}
+#logtable .denied {
+  color: maroon;
+}
+#logtable tr.picked {
+  background: navy;
+  color: white;
+}
+#logtable tbody tr:hover:not(.picked) {
+  background: #c1e5ff;
+}
+#logtable td:nth-child(2) {
+  font-weight: bold;
+  max-width: 360px;
+}
+#logtable td:nth-child(4),
+#logtable td:nth-child(7) {
+  font-family: monospace;
+}
+#logdetail {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 6px;
+}
+#logdetail div:last-child {
+  grid-column: span 2;
+}
+#logdetail small {
+  color: navy;
+}
+#copylog {
+  margin-left: auto;
+}
+@media (max-width: 490px) {
+  #logdetail {
+    grid-template-columns: 1fr 1fr;
+  }
+  .logtabs button {
+    font-size: 11px;
+    padding: 4px;
+  }
+  .logtabs svg {
+    display: none;
+  }
+}
