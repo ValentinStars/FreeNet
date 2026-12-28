@@ -76,6 +76,36 @@ const { chromium } = require("playwright-core"),
     await p.click("#close");
     if (process.env.FN_PREVIEW)
       await p.screenshot({ path: process.env.FN_PREVIEW, fullPage: true });
+    cp.execFileSync(process.env.PYTHON || ".venv/bin/python", [
+      "-c",
+      `
+import sqlite3,sys,time
+with sqlite3.connect(sys.argv[1]) as db:
+    for i in range(96):
+        for zone,city in [('RU','Moscow'),('DE','Frankfurt'),('KZ','Almaty'),('local','')]:
+            for kind in ['tcp','https']:
+                db.execute("insert into checks values(?,?,?,?,?,?,?)",(int(time.time())-900*i,zone,kind,int(i!=30),'TCP' if kind=='tcp' else 'HTTP 200',35+i,city))
+`,
+      path.join(dir, "state.db"),
+    ]);
+    await p.click("#monitor");
+    await p.waitForSelector("#network .timeline");
+    await p.click("[data-series='1']");
+    await p.selectOption("#duration", "7");
+    await p.waitForSelector("#diagnosis:has-text('Телефон')");
+    if (process.env.FN_NETWORK)
+      await p.screenshot({ path: process.env.FN_NETWORK });
+    await p.setViewportSize({ width: 360, height: 750 });
+    if (
+      await p.evaluate(
+        () =>
+          document.querySelector("dialog").scrollWidth >
+          document.querySelector("dialog").clientWidth,
+      )
+    )
+      throw Error("monitor overflow");
+    await p.setViewportSize({ width: 1152, height: 800 });
+    await p.click("#close");
     await p.click("[data-op=edit]");
     await p.fill("[name=alias]", "Друг");
     await p.click("[data-extra='50']");

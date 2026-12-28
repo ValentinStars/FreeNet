@@ -83,6 +83,7 @@ function icon(name) {
   const key =
     {
       select: "person",
+      monitor: "pc",
       logs: "book",
       about: "help",
       home: "folder",
@@ -199,7 +200,7 @@ function draw() {
       status(s) + " до " + date(s.until) + " (Алматы)",
     ) +
     `<div class="actions">${btn("edit", "Свойства")}${btn("renew", "+1 месяц", s.id)}${btn("toggle", s.enabled ? "Остановить" : "Включить", s.id)}${btn("reset", "Сбросить расход", s.id)}</div>
-<fieldset><legend>Трафик</legend><div class="meter"><progress value="${s.up + s.down}" max="${s.quota}"></progress><b>${used(s)}</b></div></fieldset>
+<fieldset><legend>Общий трафик подписки</legend><div class="meter"><progress value="${s.up + s.down}" max="${s.quota}"></progress><b>${used(s)}</b></div></fieldset>
 <h3>${icon("phone")} Устройства (${ds.length} из ${s.slots})</h3>
 ${ds
   .map(
@@ -301,7 +302,7 @@ async function exportModal(id) {
     $("#notice").textContent =
       profile === "subscription"
         ? "Персональная ссылка. Не публикуйте её и QR-код."
-        : "Прямой профиль содержит рабочий ключ. Он не проверяет HWID при импорте. Для JSON используйте совместимый клиент.";
+        : "Копия профиля работает без проверки HWID и расходует общую квоту подписки. Отзыв приложения отключит и его копии после синхронизации.";
     try {
       const { value, qr } = await api({ op: "export", id, profile });
       if (version !== n || !out.isConnected) return;
@@ -610,6 +611,7 @@ const labels = {
   home: "Подписки",
   add: "Создать подписку",
   inbox: "Заявки",
+  monitor: "Монитор сети",
   logs: "Журнал",
   refresh: "Обновить",
   about: "Справка",
@@ -617,20 +619,20 @@ const labels = {
 };
 const shortcut = (k) =>
   `<button data-call="${k}">${icon(k)}${labels[k]}</button>`;
-$("#desktop").innerHTML = ["home", "inbox", "logs", "about"]
+$("#desktop").innerHTML = ["home", "inbox", "monitor", "logs", "about"]
   .map(shortcut)
   .join("");
 const menus = {
   Файл: ["add", "exit"],
   Вид: ["home", "refresh"],
-  Сервис: ["inbox", "logs"],
+  Сервис: ["inbox", "monitor", "logs"],
   Справка: ["about"],
 };
 $("#menus").innerHTML = Object.keys(menus)
   .map((k) => `<button data-menu="${k}">${k}</button>`)
   .join("");
 function clock() {
-  $("time").textContent = new Date().toLocaleTimeString("ru", {
+  $("#tray time").textContent = new Date().toLocaleTimeString("ru", {
     hour: "2-digit",
     minute: "2-digit",
   });
@@ -649,7 +651,7 @@ $("#inbox").onclick = async () => {
             .map((a) => {
               const d = data.devices.find((d) => d.id === a.did),
                 s = data.subs.find((s) => s.id === d.sid);
-              return `<fieldset><legend>${esc(s.alias || s.name)} / ${esc(d.name)}</legend><b>${esc(a.model || "Модель не указана")}</b><p>${esc(a.ua)} <small>${a.strict === 2 ? "Без HWID" : "HWID"}</p>До ${date(a.deadline)}<div class="actions">${btn("approve", "Подтвердить", a.id)}${btn("revoke", "Отклонить", a.id)}</div></fieldset>`;
+              return `<fieldset><legend>${esc(s.alias || s.name)} / ${esc(d.name)}</legend><b>${esc(a.model || "Модель не указана")}</b><p>${esc(a.ua)} <small>${a.strict === 2 ? "Без HWID" : "HWID"}</small></p>До ${date(a.deadline)}<div class="actions">${btn("approve", "Подтвердить", a.id)}${btn("revoke", "Отклонить", a.id)}</div></fieldset>`;
             })
             .join("")
         : "<p>Новых заявок нет.</p>",
@@ -695,3 +697,178 @@ document.addEventListener("click", (e) => {
       .finally(() => (target.disabled = false));
   }
 });
+
+function deviceReport(a, ready) {
+  if (!a) return "Нет зарегистрированных приложений.";
+  const now = Date.now() / 1000;
+  const advice = !a.enabled
+    ? "Подписка остановлена. Проверьте её состояние."
+    : a.until <= now
+      ? "Срок истёк. Проверьте дату продления."
+      : a.exhausted
+        ? "Квота исчерпана. Проверьте лимит."
+        : a.status !== "active" && a.deadline <= now
+          ? "Приглашение истекло. Потребуется новая ссылка."
+          : a.status === "new"
+            ? "Заявки нет. Проверьте, добавлена ли полная ссылка в VPN-клиент."
+            : a.status === "pending"
+              ? "Заявка ожидает подтверждения. Сверьте устройство в разделе «Заявки»."
+              : !ready
+                ? "FreeNet не готов к выдаче. Проверьте связь с Xray."
+                : a.mismatch > a.sent
+                  ? "Последняя проверка HWID не прошла. Сверьте приложение с владельцем."
+                  : a.traffic && a.traffic >= a.sent
+                    ? "Xray зафиксировал передачу данных по ключу приложения."
+                    : !a.sent
+                      ? "Выдача профилей пока не зафиксирована. Обновите подписку или повторите импорт той же ссылки."
+                      : "Сервер сформировал профили. Если список пуст, проверьте формат импорта и журнал клиента.";
+  return `<b>${esc(a.owner)} / ${esc(a.device)}</b> (${esc(a.fmt)}, ${a.strict === 1 ? "HWID" : a.strict === 2 ? "Авто" : "Только токен"})<p>${advice}</p><small>Последняя выдача профилей: ${a.sent ? date(a.sent) : "нет данных"}. Ошибка HWID: ${a.mismatch ? date(a.mismatch) : "не зафиксирована"}. Последний трафик Xray: ${a.traffic ? date(a.traffic) : "нет данных"}. Учёт ведётся с установки диагностики.</small>`;
+}
+$("#monitor").onclick = () => {
+  modal(
+    "Монитор сети",
+    `<div id="network"><div class="actions"><select aria-label="Период" id="duration"><option value="1">24 часа</option><option value="7">7 дней</option><option value="30">30 дней</option></select><button type="button" id="probe">${icon("refresh")}Проверить сейчас</button><span id="checktime" role="status"></span></div>
+ <div id="overview">Чтение истории…</div><div id="series"></div>
+ <fieldset><legend>Диагностика приложения</legend><select id="clientcheck" aria-label="Приложение"></select><div class="paper" id="diagnosis"></div></fieldset></div>`,
+  );
+  const root = $("#network"),
+    duration = $("#duration"),
+    run = $("#probe"),
+    client = $("#clientcheck");
+  let poll,
+    chosen = "",
+    serial = 0;
+  async function load(runNow = false) {
+    clearTimeout(poll);
+    const ticket = ++serial;
+    run.disabled = true;
+    try {
+      const r = await api({
+        op: "monitor",
+        days: Number(duration.value),
+        run: runNow,
+      });
+      if (ticket !== serial || !root.isConnected || !dlg.open) return;
+      const zones = {
+        RU: "Россия",
+        KZ: "Казахстан",
+        DE: "Германия",
+        local: "Сервер",
+      };
+      const kinds = {
+        https: "HTTPS " + r.ports[0],
+        tcp: "TCP " + r.ports[1],
+        cert: "Сертификат",
+        dns: "DNS",
+        engine: "Xray",
+      };
+      const ms = (x) => (x == null ? "" : Math.round(x) + " мс");
+      const key = (row) => row.zone + row.kind;
+      const time = Date.now() / 1000;
+      const state = (a) =>
+        a.ok == null ? "Нет данных" : a.ok ? "Доступно" : "Ошибка";
+      const stale = r.last && time - r.last > 1050;
+      run.disabled = !r.enabled || r.running || time - r.last < 60;
+      $("#checktime").textContent = !r.enabled
+        ? "Демонстрационный режим"
+        : r.running
+          ? "Идёт проверка…"
+          : r.last
+            ? (stale ? "Данные устарели. " : "") +
+              "Замер " +
+              date(r.last) +
+              " / Следующий " +
+              date(r.next)
+            : "Ожидание замера";
+      const rows = r.rows.sort(
+        (a, b) =>
+          Object.keys(zones).indexOf(a.zone) -
+          Object.keys(zones).indexOf(b.zone),
+      );
+      function graph(row) {
+        return `<span class="timeline">${Array.from({ length: 24 }, (_, i) => {
+          const b = row.buckets.find((x) => x.slot === i),
+            color = !b
+              ? "gap"
+              : !b.n
+                ? "unknown"
+                : b.passed === b.n && !b.missing
+                  ? "good"
+                  : b.passed
+                    ? "mixed"
+                    : "bad";
+          const hint =
+            date(r.since + i * Number(duration.value) * 3600) +
+            (b
+              ? " / Успешно " +
+                (b.passed || 0) +
+                " из " +
+                b.n +
+                ", пропущено " +
+                b.missing
+              : " / Замеров нет");
+          return `<i class="${color}" title="${hint}"></i>`;
+        }).join("")}</span>`;
+      }
+      $("#overview").innerHTML =
+        (r.external ? "" : "<p>Внешние измерения отключены.</p>") +
+        (rows.length
+          ? `<div class="paper"><table><thead><tr><th>Точка</th><th>Проверка</th><th>Последняя</th><th>Среднее</th><th>Успех</th><th>История</th></tr></thead><tbody>${rows.map((row, i) => `<tr><td>${zones[row.zone]}<small>${esc(row.latest.city)}</small></td><td><button type="button" data-series="${i}">${kinds[row.kind]}</button></td><td>${icon(row.latest.ok == null ? "help" : row.latest.ok ? "ok" : "cross")} ${ms(row.latest.ms) || state(row.latest)}</td><td>${ms(row.avg)}</td><td>${row.n ? ((row.passed / row.n) * 100).toFixed(1) + "%" : "Нет данных"}</td><td>${graph(row)}</td></tr>`).join("")}</tbody></table></div>
+   <small>Выберите проверку для подробностей. 24 интервала от старых к новым. Зелёный означает успех, красный сбой, жёлтый смешанные результаты, серый отсутствие данных.</small>`
+          : "");
+      function show(row) {
+        if (!row) return;
+        chosen = key(row);
+        $("#overview")
+          .querySelectorAll("[data-series]")
+          .forEach((b, i) => b.classList.toggle("selected", rows[i] === row));
+        $("#series").innerHTML =
+          `<h3>${zones[row.zone]} / ${kinds[row.kind]}</h3><div class="paper readings">${row.history.map((a) => `<div>${icon(a.ok == null ? "help" : a.ok ? "ok" : "cross")} <time>${date(a.t)}</time> ${esc(a.city)} ${esc(a.detail)} <b>${ms(a.ms)}</b></div>`).join("")}</div><small>Успешно ${row.passed || 0} из ${row.n}. Пропущено ${row.missing}. Показано до 48 последних замеров. TCP проверяет ответ порта. HTTPS проверяет путь подписок без токена. Эти проверки не подтверждают обмен данными внутри VPN.</small>`;
+      }
+      show(rows.find((row) => key(row) === chosen) || rows[0]);
+      $("#overview").onclick = (e) => {
+        const b = e.target.closest("[data-series]");
+        if (b) show(rows[Number(b.dataset.series)]);
+      };
+      const old = client.value;
+      client.replaceChildren(
+        ...r.delivery.map(
+          (a) =>
+            new Option(
+              a.owner +
+                " / " +
+                a.device +
+                " / " +
+                (a.model || "Приложение") +
+                " №" +
+                a.id,
+              a.id,
+            ),
+        ),
+      );
+      if (r.delivery.some((a) => String(a.id) === old)) client.value = old;
+      client.hidden = !r.delivery.length;
+      client.onchange = () =>
+        ($("#diagnosis").innerHTML = deviceReport(
+          r.delivery.find((a) => String(a.id) === client.value),
+          r.ready,
+        ));
+      client.onchange();
+      if (r.enabled)
+        poll = setTimeout(
+          () => {
+            if (root.isConnected && dlg.open) load();
+          },
+          r.running || !r.last ? 2500 : 60000,
+        );
+    } catch (e) {
+      if (ticket === serial && root.isConnected) {
+        error(e);
+        run.disabled = false;
+      }
+    }
+  }
+  duration.onchange = () => load();
+  run.onclick = () => load(true);
+  load();
+};

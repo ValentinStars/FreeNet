@@ -20,6 +20,7 @@ import qrcode
 import qrcode.image.svg
 from aiohttp import web
 
+from monitor import Monitor
 from profiles import NAMES, b64, render
 
 ROOT = Path(__file__).resolve().parent
@@ -224,6 +225,8 @@ class Store:
                         "alter table subs add column refresh integer not null default 1"
                     )
                 self.db.execute("pragma user_version=2")
+
+        self.monitor = Monitor(self)
 
     def rows(self, sql, *args):
         return [dict(r) for r in self.db.execute(sql, args)]
@@ -514,6 +517,7 @@ class Store:
             and a["strict"]
             and not re.fullmatch("[a-zA-Z0-9_=.:-]{6,160}", hw)
         ):
+            self.monitor.record(a["id"], False)
             return notice("device" if a["hw"] else "hwid", fmt)
         proof = (
             hmac.digest(self.binding, (token + hw).encode(), "sha256").hex()
@@ -521,6 +525,7 @@ class Store:
             else ""
         )
         if a["status"] != "new" and not hmac.compare_digest(proof, a["hw"]):
+            self.monitor.record(a["id"], False)
             return notice("device", fmt)
         if not a["enabled"]:
             return notice("paused", fmt)
@@ -556,6 +561,7 @@ class Store:
                 "update apps set seen=? where id=? and seen<?",
                 (now(), a["id"], now() - 60),
             )
+        self.monitor.record(a["id"], True)
         headers = metadata(a["title"], a["note"], a["refresh"])
         headers["subscription-userinfo"] = (
             f"upload={a['up']}; download={a['down']}; total={a['quota']}; expire={a['until']}"
@@ -621,6 +627,12 @@ def app(store, admin=False, admin_port=19798):
         try:
             x = await req.json()
             check(isinstance(x, dict))
+            if x.get("op") == "monitor":
+                days = int(x.get("days", 1))
+                check(days in (1, 7, 30))
+                if x.get("run") is True:
+                    store.monitor.request()
+                return web.json_response(store.monitor.report(days))
             if x.get("op") == "export":
                 app_id = int(x["id"])
                 value = store.export(app_id, x["profile"])
@@ -714,12 +726,17 @@ async def main():
         await web.TCPSite(runner, "127.0.0.1", port).start()
     from engine import supervise
 
-    if (store.path / "live.json").exists():
-        from live import run
+    worker = asyncio.create_task(store.monitor.run())
+    try:
+        if (store.path / "live.json").exists():
+            from live import run
 
-        await run(store)
-    else:
-        await supervise(store)
+            await run(store)
+        else:
+            await supervise(store)
+    finally:
+        worker.cancel()
+        await asyncio.gather(worker, return_exceptions=True)
 
 
 if __name__ == "__main__":

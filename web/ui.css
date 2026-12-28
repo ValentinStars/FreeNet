@@ -566,3 +566,73 @@ output {
     padding: 5px;
   }
 }
+dialog:has(#network) {
+  width: 890px;
+}
+#network select#duration {
+  width: 115px;
+  margin: 0;
+}
+#network .paper {
+  white-space: normal;
+}
+#network td {
+  font-size: 12px;
+  padding: 3px 7px;
+}
+#network tbody tr:has(.selected) {
+  background: #dbe9ff;
+}
+#network .selected {
+  color: white;
+  background: navy;
+}
+.timeline {
+  min-width: 150px;
+  display: flex;
+  gap: 2px;
+  background: #101810;
+  padding: 4px;
+  box-shadow: var(--in);
+}
+.timeline i {
+  flex: 1;
+  height: 18px;
+  width: 6px;
+  background: #424542;
+}
+.timeline .unknown {
+  background: #999;
+}
+.timeline .good {
+  background: #30e442;
+}
+.timeline .bad {
+  background: #ff4848;
+}
+.timeline .mixed {
+  background: #ffdf42;
+}
+.readings {
+  max-height: 128px;
+  font-size: 12px;
+}
+.readings div {
+  border-bottom: 1px solid #ddd;
+  padding: 3px 0;
+}
+.readings time {
+  color: navy;
+}
+#checktime {
+  font-size: 12px;
+  margin-left: auto;
+}
+@media (max-width: 660px) {
+  #network td {
+    padding: 3px;
+  }
+  #network .paper {
+    max-width: calc(96vw - 24px);
+  }
+}

@@ -107,7 +107,6 @@ class Usage(unittest.IsolatedAsyncioTestCase):
             s.mutate(dict(op="invite", id=1, strict=True, fmt="base64"))
             s.db.execute("update apps set status='active'")
             uid = s.rows("select uid from apps")[0]["uid"]
-            s.mutate(dict(op="remove", id=1))
 
             class Channel:
                 def unary_unary(self, method):
@@ -117,7 +116,7 @@ class Usage(unittest.IsolatedAsyncioTestCase):
                                 stat=[
                                     w.Stat(
                                         name=f"user>>>{uid}@fn>>>traffic>>>downlink",
-                                        value=71,
+                                        value=71 if not s.state()["apps"] else 32,
                                     )
                                 ]
                             ).SerializeToString()
@@ -125,6 +124,9 @@ class Usage(unittest.IsolatedAsyncioTestCase):
 
                     return call
 
+            await live.sync(s, Channel(), {"tls": "t", "reality": "r"})
+            self.assertTrue(s.monitor.report(1)["delivery"][0]["traffic"])
+            s.mutate(dict(op="remove", id=1))
             for i in range(2):
                 await live.sync(s, Channel(), {"tls": "t", "reality": "r"})
             self.assertEqual(s.state()["subs"][0]["down"], 71)

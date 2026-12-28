@@ -46,6 +46,14 @@ async def sync(s, channel, tags):
             ).fetchone()
             n = item.value
             delta = n - old[0] if old and n >= old[0] else n
+            if delta > 0:
+                s.db.execute(
+                    """insert into delivery(app,traffic)
+                    select id,unixepoch() from apps where uid=?
+                    on conflict(app) do update set traffic=excluded.traffic
+                    where delivery.traffic<excluded.traffic-30""",
+                    (uid,),
+                )
             if delta or old and old[0] != n:
                 s.db.execute(
                     f"update subs set {col}={col}+? where id=?", (delta, row[0])
