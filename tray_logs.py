@@ -1,7 +1,8 @@
-"""FreeNet 98 terminal journal. The only input is the private read-only socket."""
+"""FreeNet 98 terminal journal. Local journal socket and Linux interface counters."""
 
 import curses as c
 import json
+import math
 import os
 import shutil
 import socket
@@ -9,6 +10,7 @@ import subprocess
 import sys
 import time
 import unicodedata
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import lru_cache
@@ -133,9 +135,207 @@ def clipboard(text):
     )
 
 
+def counters():
+    """Linux default IPv4 route, lowest metric. Never add bridge and device totals."""
+    with open("/proc/net/route") as routes:
+        routes.readline()
+        choices = [
+            (int(r[6]), r[0])
+            for r in map(str.split, routes)
+            if len(r) >= 8 and r[1] == r[7] == "00000000" and int(r[3], 16) & 1
+        ]
+    if choices:
+        name = min(choices)[1]
+        with open("/proc/net/dev") as dev:
+            for line in dev:
+                iface, _, data = line.rpartition(":")
+                if iface.strip() == name:
+                    values = data.split()
+                    return name, tuple(
+                        int(values[i]) for i in (0, 8, 1, 9, 2, 10, 3, 11)
+                    )
+
+
+def speed(mbps):
+    return f"{mbps * 1000:.1f} Кбит/с" if 0 < mbps < 0.1 else f"{mbps:.2f} Мбит/с"
+
+
+def volume(n):
+    for unit in ("Б", "КБ", "МБ", "ГБ", "ТБ"):
+        if n < 1000 or unit == "ТБ":
+            return f"{n:.2f} {unit}"
+        n /= 1000
+
+
+class Meter:
+    def __init__(self):
+        self.name = ""
+        self.samples = deque(maxlen=1000)
+        self.last = None
+        self.due = 0
+        self.span = 60
+
+    def poll(self):
+        try:
+            reading = counters()
+        except (OSError, ValueError, IndexError):
+            reading = None
+        self.record(time.monotonic(), reading)
+
+    def record(self, now, reading):
+        self.due = now + 1
+        name, values = reading or ("", ())
+        if self.last:
+            then, old = self.last
+            dt = now - then
+            if (
+                name != self.name
+                or not 0 < dt <= 3
+                or any(x < y for x, y in zip(values, old))
+            ):
+                self.samples.clear()
+            else:
+                diff = tuple(x - y for x, y in zip(values, old))
+                self.samples.append((then, now, diff))
+        self.name = name
+        self.last = (now, values) if name else None
+
+    def summary(self, columns):
+        end = self.last[0]
+        start = end - self.span
+        bins = [[0.0] * columns for _ in range(2)]
+        seconds = [0.0] * columns
+        totals = [0.0] * 8
+        peak = [0.0, 0.0]
+        step = self.span / columns
+        for a, b, delta in reversed(self.samples):
+            if b <= start:
+                break
+            dt = b - a
+            for i, n in enumerate(delta):
+                totals[i] += n * (b - max(a, start)) / dt
+            rates = [n * 8e-6 / dt for n in delta[:2]]
+            for i, r in enumerate(rates):
+                peak[i] = max(peak[i], r)
+            for j in range(
+                max(0, int((a - start) / step)),
+                min(columns, int((b - start) / step) + 1),
+            ):
+                elapsed = max(
+                    0, min(b, start + (j + 1) * step) - max(a, start + j * step)
+                )
+                seconds[j] += elapsed
+                for i in (0, 1):
+                    bins[i][j] += rates[i] * elapsed
+        for i in (0, 1):
+            bins[i] = [n / s if s else None for n, s in zip(bins[i], seconds)]
+        return bins, totals, peak, sum(seconds)
+
+    def draw(self, view, large):
+        p, w, h = view.put, view.w, view.h
+        if large:
+            p(0, 0, " ▟█ FREENET 98 ", BRAND, strong=True)
+            p(0, 16, "СЕТЬ ХОСТА", ICE, strong=True)
+            p(0, w - 19, "1 / 5 / 15 мин", DIM)
+            p(1, 1, f"{self.name}   Окно {self.span // 60} мин   Шаг 1 с", LABEL)
+            p(h - 1, 0, " G журнал   Tab интервал   Q выход", LABEL)
+        if not self.samples:
+            p(
+                2 if large else 1,
+                1,
+                ("Замер " + self.name + "…")
+                if self.name
+                else "Нет интерфейса с маршрутом IPv4",
+                GOLD,
+            )
+            return
+        n = w - 12 if large else (w - 17) // 2 - 16
+        bins, totals, peak, duration = self.summary(n)
+        scale = max(peak) or 0.1
+        unit = 10 ** math.floor(math.log10(scale))
+        scale = next(
+            k * unit
+            for k in (1, 1.25, 1.5, 2, 3, 4, 5, 7.5, 10, 12)
+            if k * unit >= scale
+        )
+        a, b, d = self.samples[-1]
+        if not large:
+            p(1, 1, clip(self.name, 11), DIM)
+        height = (h - 9) // 2
+        for i, (title, tint) in enumerate((("↓", MINT), ("↑", ICE))):
+            rate = speed(d[i] * 8e-6 / (b - a))
+            if not large:
+                x = 13 + i * (n + 18)
+                p(1, x, title + " " + rate, tint, 16, True)
+                p(
+                    1,
+                    x + 16,
+                    "".join(
+                        " " if not r else "▁▂▃▄▅▆▇█"[min(7, int(r * 8 / scale))]
+                        for r in bins[i]
+                    ),
+                    tint,
+                )
+                continue
+            y = 3 + i * (height + 2)
+            p(
+                y,
+                1,
+                title + (" Приём  " if not i else " Отдача ") + rate,
+                tint,
+                strong=True,
+            )
+            p(y, 26, "Пик " + speed(peak[i]), BASE)
+            if w >= 70:
+                p(y, 47, "Среднее " + speed(totals[i] * 8e-6 / duration), DIM)
+            if w >= 90:
+                p(y, 73, volume(totals[i]), LILAC)
+            for row in range(height):
+                level = height - row - 1
+                p(
+                    y + 1 + row,
+                    0,
+                    f"{scale:8.3g} "
+                    if not row
+                    else "       0 "
+                    if not level
+                    else "         ",
+                    DIM,
+                )
+                p(y + 1 + row, 9, "│", LINE)
+                for j, r in enumerate(bins[i]):
+                    k = (
+                        0
+                        if r is None
+                        else max(0, min(8, round(8 * (height * r / scale - level))))
+                    )
+                    if k:
+                        p(y + 1 + row, 10 + j, " ▁▂▃▄▅▆▇█"[k], tint)
+                    elif not level or (row == height // 2 and j % 3 == 0):
+                        p(y + 1 + row, 10 + j, "─" if not level else "┄", LINE)
+        p(
+            2,
+            1,
+            f"Мбит/с   Данные за {duration:.0f} с",
+            DIM,
+        )
+        p(2, w - 10, "сейчас ↓", ICE)
+        if w >= 72:
+            p(2, 32, f"← {self.span // 60} мин назад", DIM)
+        p(
+            h - 3,
+            1,
+            f"Ошибки {sum(totals[4:6]):.0f}   Отброшено {sum(totals[6:]):.0f}   Пакетов/с {(d[2] + d[3]) / (b - a):.0f}",
+            GOLD if sum(totals[4:]) else DIM,
+        )
+        p(h - 2, 1, "Весь интерфейс, включая локальную сеть", DIM)
+
+
 class Journal:
     def __init__(self, win):
         self.win = win
+        self.meter = Meter()
+        self.graph = False
         self.rows = []
         self.items = []
         self.mode = self.pos = self.start = 0
@@ -187,6 +387,10 @@ class Journal:
             p(0, 0, "Увеличьте окно до 48×15   Q выход", GOLD)
             self.win.refresh()
             return
+        if self.graph:
+            self.meter.draw(self, True)
+            self.win.refresh()
+            return
         rows = self.items
         count = len(rows)
         blocked = sum(a["route"] == "blocked" for a in rows)
@@ -220,11 +424,12 @@ class Journal:
                 "".join(" ▁▂▃▄▅▆▇█"[(v * 8 + peak - 1) // peak] for v in bins),
                 LILAC,
             )
-        p(1, 1, f"События {count}", BASE)
-        p(1, 16, f"Блок {blocked}", RED if blocked else DIM)
-        p(1, 29, f"Без метки {unknown}", GOLD if unknown else DIM)
-        if w >= 68:
-            p(1, w - 21, "Алматы   UTC+5   5с", DIM)
+        if w >= 77:
+            self.meter.draw(self, False)
+        else:
+            p(1, 1, "G сеть   " + self.meter.name, ICE)
+        if w >= 116:
+            p(0, 29, f"{count}  Блок {blocked}  Без метки {unknown}", DIM)
         p(2, 0, " " * w, STRIPE)
         if w >= 94 and not self.edit and not self.query:
             x = 0
@@ -344,7 +549,7 @@ class Journal:
         p(
             h - 1,
             0,
-            " Q выход   / поиск   Tab фильтр   1-8 режим   Esc сброс   PgUp PgDn страницы",
+            " G сеть   Q выход   / поиск   Tab фильтр   1-8 режим   Esc сброс   PgUp PgDn страницы",
             LABEL,
         )
         if w >= 108 and not self.edit and not self.notice and not self.warning:
@@ -370,6 +575,15 @@ class Journal:
             k = k.lower()
         if k in ("q", "й"):
             return True
+        if k in ("g", "п"):
+            self.graph = not self.graph
+            return
+        if self.graph:
+            if k == "\x1b":
+                self.graph = False
+            if k == "\t":
+                self.meter.span = {60: 300, 300: 900, 900: 60}[self.meter.span]
+            return
         if k == "/":
             self.edit = True
             self.saved = self.query
@@ -435,6 +649,9 @@ class Journal:
                 ):
                     self.pending = pool.submit(read_events)
                     self.due = time.monotonic() + 5
+                if time.monotonic() >= self.meter.due:
+                    self.meter.poll()
+                    dirty = True
                 if dirty:
                     self.draw()
                     dirty = False

@@ -73,3 +73,42 @@ class JournalTest(unittest.TestCase):
     def test_safe_text(self):
         self.assertEqual(clip("猫猫猫", 4), "猫…")
         self.assertNotIn("\x1b", prepare(dict(time=0, owner="\x1b[2J"))["owner"])
+
+    def test_traffic(self):
+        meter = self.view.meter
+        meter.record(0, ("wifi", (0,) * 8))
+        meter.record(2, ("wifi", (2000000, 1000000, 100, 30, 0, 0, 2, 0)))
+        meter.record(3, ("wifi", (2000000, 2000000, 101, 40, 0, 0, 2, 0)))
+        series, totals, peak, duration = meter.summary(60)
+        self.assertEqual(duration, 3)
+        self.assertEqual(peak, [8, 8])
+        self.assertEqual(series[0][-3:], [8, 8, 0])
+        self.assertEqual(series[1][-3:], [4, 4, 8])
+        self.assertEqual(totals[:2], [2000000, 2000000])
+        self.assertIsNone(series[0][-4])
+        self.view.key("g")
+        for span in (60, 300, 900):
+            self.assertEqual(meter.span, span)
+            for h, w in [(15, 48), (22, 80), (36, 136)]:
+                self.win.getmaxyx.return_value = h, w
+                self.view.draw()
+            self.view.key("\t")
+        meter.record(4, ("wifi", (0,) * 8))
+        self.assertFalse(meter.samples)
+        meter.record(5, ("wifi", (1,) * 8))
+        meter.record(6, ("eth", (1000,) * 8))
+        self.assertFalse(meter.samples)
+        meter.record(7, ("eth", (2000,) * 8))
+        meter.record(20, ("eth", (3000,) * 8))
+        self.assertFalse(meter.samples)
+
+    def test_partial_window(self):
+        meter = self.view.meter
+        for i in range(32):
+            meter.record(2 * i, ("eth", (i * 250000,) * 8))
+        for n in (37, 60, 128):
+            bins, totals, peak, duration = meter.summary(n)
+            self.assertAlmostEqual(duration, 60)
+            self.assertAlmostEqual(totals[0], 7500000)
+            for r in bins[0]:
+                self.assertAlmostEqual(r, 1)
