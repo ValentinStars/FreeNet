@@ -1,270 +1,482 @@
-"""Read-only desktop companion. Requires PyQt6. No admin credential needed."""
+"""FreeNet 98 terminal journal. The only input is the private read-only socket."""
 
+import curses as c
 import json
 import os
+import shutil
+import socket
+import subprocess
 import sys
+import time
+import unicodedata
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor
-from PyQt6.QtNetwork import QLocalSocket
-from PyQt6.QtWidgets import (
-    QAbstractItemView,
-    QApplication,
-    QComboBox,
-    QHBoxLayout,
-    QHeaderView,
-    QLabel,
-    QLineEdit,
-    QMainWindow,
-    QPlainTextEdit,
-    QPushButton,
-    QTableWidget,
-    QTableWidgetItem,
-    QVBoxLayout,
-    QWidget,
-)
-
 TZ = ZoneInfo("Asia/Almaty")
-COLUMNS = (
-    "Дата и время",
-    "Подписка",
-    "Устройство",
-    "IP клиента",
-    "Вход",
-    "Протокол",
-    "Назначение",
-    "Результат",
+HOME = Path(os.environ.get("FREENET_HOME", Path.home() / ".local/share/freenet98"))
+MODES = ("Все", "TLS", "REALITY", "Подписки", "Блокировки", "Без метки", "TCP", "UDP")
+KEYS = ("", "tls", "reality", "sub", "blocked", "Без метки", "TCP", "UDP")
+# Dark navy canvas, cyan selection, lavender transports, warm alerts.
+PALETTE = [
+    (253, 233),
+    (110, 233),
+    (87, 233),
+    (120, 233),
+    (215, 233),
+    (210, 233),
+    (183, 233),
+    (232, 87),
+    (255, 24),
+    (252, 235),
+    (117, 235),
+    (232, 183),
+    (81, 234),
+]
+BASE, DIM, ICE, MINT, GOLD, RED, LILAC, BRAND, PICK, STRIPE, LABEL, TAG, LINE = range(
+    len(PALETTE)
 )
-STYLE = """
-QWidget { background:#151b24; color:#dce5f2; font:13px 'Noto Sans'; }
-QLabel#title { color:#f6faff; font-size:21px; font-weight:bold; }
-QLabel#hint { color:#a6b6cd; font-size:12px; }
-QLabel#state { color:#66e4c6; font-weight:bold; }
-QLineEdit,QComboBox,QPushButton,QPlainTextEdit {background:#222d3d; padding:7px; border:1px solid #38485d; border-radius:5px;}
-QPushButton:hover { border-color:#59bde6; }
-QPushButton:checked { background:#704e26; }
-QPushButton:disabled {color:#8290a0}
-QHeaderView::section {background:#243246; color:#b8d2ec; padding:7px; border:none; border-right:1px solid #35445a; font-weight:bold;}
-QTableWidget {background:#111720; alternate-background-color:#1a2331; border:1px solid #38485d;selection-background-color:#164f72; selection-color:white;}
-QTableWidget::item{padding:3px;}
-QPlainTextEdit{font-family:monospace;background:#111720;}
-"""
 
 
-def fields(a):
+def read_events():
+    with socket.socket(socket.AF_UNIX) as client:
+        client.settimeout(4)
+        client.connect(str(HOME / "journal.sock"))
+        with client.makefile("rb") as stream:
+            data = json.loads(stream.read(4 * 1024 * 1024))
+    return [prepare(a) for a in data["events"]], data.get("warning", "")
+
+
+def safe(value):
+    return "".join(ch if ch.isprintable() else " " for ch in str(value))
+
+
+def prepare(event):
+    a = {k: safe(v) for k, v in event.items()}
+    a["date"] = datetime.fromtimestamp(event["time"] / 1000, TZ).strftime(
+        "%d.%m.%Y %H:%M:%S"
+    )
+    a["search"] = " ".join(a.values()).casefold()
+    return a
+
+
+def matches(a, mode, query):
     return (
-        datetime.fromtimestamp(a["time"] / 1000, TZ).strftime("%d.%m.%y %H:%M:%S"),
-        a["owner"],
-        a["device"] + (f" №{a['app']}" if a["app"] else ""),
-        a["ip"] or "Нет данных",
-        a["entry"],
-        a["proto"],
-        a["target"],
-        a["status"],
+        not mode or KEYS[mode] in (a["kind"], a["route"], a["device"], a["proto"])
+    ) and query in a["search"]
+
+
+@lru_cache(2048)
+def width(ch):
+    return (
+        0
+        if unicodedata.combining(ch)
+        else 2
+        if unicodedata.east_asian_width(ch) in "WF"
+        else 1
     )
 
 
-class LogWindow(QMainWindow):
-    def __init__(self):
-        super().__init__()
-        self.setWindowTitle("FreeNet 98   /   Журнал сети")
-        self.resize(1250, 720)
-        self.setStyleSheet(STYLE)
-        central = QWidget()
-        self.setCentralWidget(central)
-        layout = QVBoxLayout(central)
-        layout.setContentsMargins(16, 14, 16, 14)
-        layout.setSpacing(10)
+def clip(text, n):
+    if n <= 0:
+        return ""
+    used = 0
+    cut = 0
+    for i, ch in enumerate(text):
+        used += width(ch)
+        if used > n:
+            return text[:cut] + "…"
+        if used < n:
+            cut = i + 1
+    return text
 
-        def bar():
-            b = QHBoxLayout()
-            layout.addLayout(b)
-            return b
 
-        def label(text, name):
-            w = QLabel(text)
-            w.setObjectName(name)
-            w.setTextFormat(Qt.TextFormat.PlainText)
-            return w
+def description(a, expanded=False):
+    addr = a["ip"] or "Нет IP"
+    if ":" in addr:
+        addr = f"[{addr}]"
+    if a["srcPort"]:
+        addr += ":" + a["srcPort"]
+    device = a["device"] + (" #" + a["app"] if a["app"] != "0" else "")
+    info = [
+        ("Клиент", f"{a['owner']} / {device}  {a['model']}"),
+        ("Маршрут", f"{addr} → {a['entry']} → {a['proto']} {a['target']}"),
+        ("Событие", f"{a['date']} Алматы   {a['status']} / {a['route']}"),
+        (
+            "Формат" if a["kind"] == "sub" else "Профили",
+            a["profile"]
+            if a["device"] != "Без метки"
+            else "У Xray нет привязки к ключу приложения",
+        ),
+    ]
 
-        top = bar()
-        top.addWidget(label("FreeNet 98   /   Журнал сети", "title"))
-        top.addStretch()
-        self.state = label("Загрузка", "state")
-        top.addWidget(self.state)
-        controls = bar()
-        self.query = QLineEdit()
-        self.query.setPlaceholderText(
-            "Поиск по имени, устройству, IP, адресу или порту"
-        )
-        controls.addWidget(self.query, 1)
-        self.kind = QComboBox()
-        self.kind.addItems(["Все входы", "TLS", "REALITY", "Подписки"])
-        controls.addWidget(self.kind)
-        self.net = QComboBox()
-        self.net.addItems(["Все события", "TCP", "UDP", "Блокировка", "Без метки"])
-        controls.addWidget(self.net)
-        self.pause = QPushButton("Пауза")
-        self.pause.setCheckable(True)
-        controls.addWidget(self.pause)
-        self.table = t = QTableWidget(0, len(COLUMNS))
-        t.setHorizontalHeaderLabels(COLUMNS)
-        t.verticalHeader().hide()
-        t.verticalHeader().setDefaultSectionSize(30)
-        t.setAlternatingRowColors(True)
-        t.setShowGrid(False)
-        t.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        t.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        t.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        for i, width in enumerate([156, 116, 159, 147, 160, 95, 188, 124]):
-            t.setColumnWidth(i, width)
-        t.horizontalHeader().setSectionResizeMode(6, QHeaderView.ResizeMode.Interactive)
-        t.horizontalHeader().setStretchLastSection(True)
-        layout.addWidget(t, 1)
-        info = bar()
-        self.note = label("Время Алматы", "hint")
-        info.addWidget(self.note, 1)
-        self.copy = QPushButton("Копировать запись")
-        self.copy.setEnabled(False)
-        info.addWidget(self.copy)
-        self.details = QPlainTextEdit()
-        self.details.setReadOnly(True)
-        self.details.setMaximumHeight(145)
-        layout.addWidget(self.details)
-        hint = label(
-            "Привязка по ключу приложения. Его копии неразличимы. Xray не сообщает точный режим клиента и путь внутри HTTPS.",
-            "hint",
-        )
-        hint.setWordWrap(True)
-        layout.addWidget(hint)
-        self.records = []
-        self.visible_rows = []
-        self.warning = ""
-        self.query.textChanged.connect(self.render)
-        self.kind.currentIndexChanged.connect(self.render)
-        self.net.currentIndexChanged.connect(self.render)
-        self.pause.toggled.connect(self.toggle)
-        self.copy.clicked.connect(
-            lambda: QApplication.clipboard().setText(self.details.toPlainText())
-        )
-        t.currentCellChanged.connect(self.select_row)
-        t.cellClicked.connect(lambda *_: self.pause.setChecked(True))
-        self.socket = QLocalSocket(self)
-        self.socket.disconnected.connect(self.receive)
-        self.socket.errorOccurred.connect(self.failure)
-        self.timer = QTimer(self)
-        self.timer.timeout.connect(self.refresh)
-        self.timer.start(5000)
-        self.refresh()
+    if expanded:
+        info[1:2] = [
+            ("Источник", addr),
+            ("Вход", a["entry"]),
+            ("Назначение", a["proto"] + " " + a["target"]),
+            ("Выход", a["route"]),
+        ]
+    return info
 
-    def toggle(self, paused):
-        self.pause.setText("Продолжить" if paused else "Пауза")
-        self.state.setText("Пауза" if paused else "Обновление")
-        if not paused:
-            self.refresh()
 
-    def refresh(self):
-        if (
-            self.pause.isChecked()
-            or self.isMinimized()
-            or self.socket.state() != QLocalSocket.LocalSocketState.UnconnectedState
-        ):
-            return
-        home = Path(
-            os.environ.get("FREENET_HOME", Path.home() / ".local/share/freenet98")
-        )
-        self.socket.connectToServer(str(home / "journal.sock"))
+def clipboard(text):
+    cmd = (
+        ["wl-copy"]
+        if os.getenv("WAYLAND_DISPLAY") and shutil.which("wl-copy")
+        else ["xclip", "-selection", "clipboard"]
+    )
+    subprocess.run(
+        cmd, input=text.encode(), check=True, timeout=2, stderr=subprocess.DEVNULL
+    )
 
-    def failure(self, err):
-        if err != QLocalSocket.LocalSocketError.PeerClosedError:
-            self.state.setText("Нет связи с FreeNet")
 
-    def receive(self):
-        buf = bytes(self.socket.readAll())
-        if self.pause.isChecked():
-            return
+class Journal:
+    def __init__(self, win):
+        self.win = win
+        self.rows = []
+        self.items = []
+        self.mode = self.pos = self.start = 0
+        self.query = self.notice = self.warning = ""
+        self.paused = self.edit = self.full = False
+        self.updated = self.due = 0
+        self.pending = None
+        self.size = 1
+        self.colors = c.COLORS >= 256 if c.has_colors() else False
+        if self.colors:
+            for i, (fg, bg) in enumerate(PALETTE, 1):
+                c.init_pair(i, fg, bg)
+            win.bkgd(" ", c.color_pair(BASE + 1))
+        win.timeout(200)
+        win.keypad(True)
         try:
-            result = json.loads(buf)
-            self.records = result["events"]
-            self.warning = result["warning"]
-            self.render()
-        except (ValueError, TypeError, KeyError):
-            self.state.setText("Нет данных от FreeNet")
+            c.curs_set(0)
+        except c.error:
+            pass
 
-    def render(self):
-        query = self.query.text().strip().casefold()
-        kind = ["", "tls", "reality", "sub"][self.kind.currentIndex()]
-        net = self.net.currentText() if self.net.currentIndex() else ""
-        self.visible_rows = []
-        for a in self.records:
-            if kind and a["kind"] != kind:
-                continue
-            if net and net not in (a["proto"], a["device"], a["status"]):
-                continue
-            f = fields(a)
-            if (
-                query
-                and query
-                not in (
-                    " ".join(f)
-                    + " "
-                    + a["route"]
-                    + " "
-                    + a["profile"]
-                    + " "
-                    + a["model"]
-                ).casefold()
-            ):
-                continue
-            self.visible_rows.append((a, f))
-        t = self.table
-        t.setUpdatesEnabled(False)
-        t.blockSignals(True)
-        t.setRowCount(len(self.visible_rows))
-        for i, (a, f) in enumerate(self.visible_rows):
-            for j, value in enumerate(f):
-                cell = QTableWidgetItem(value)
-                if j in (1, 4, 7):
-                    cell.setForeground(
-                        QColor(
-                            "#ff9488"
-                            if a["route"] == "blocked"
-                            else {1: "#80d6ff", 4: "#c4b1ff", 7: "#6de4b5"}[j]
+    def put(self, y, x, text, color=BASE, n=None, strong=False):
+        if not text or y < 0 or y >= self.h or x >= self.w:
+            return
+        limit = self.w - x - (y == self.h - 1)
+        attr = (
+            c.color_pair(color + 1)
+            if self.colors
+            else c.A_REVERSE
+            if color in (BRAND, PICK, TAG)
+            else 0
+        )
+        self.win.addstr(
+            y,
+            x,
+            clip(text, min(n, limit) if n is not None else limit),
+            attr | (c.A_BOLD if strong else 0),
+        )
+
+    def filter(self):
+        q = self.query.casefold().strip()
+        self.items = [a for a in self.rows if matches(a, self.mode, q)]
+        self.pos = self.start = 0
+
+    def draw(self):
+        self.h, self.w = h, w = self.win.getmaxyx()
+        self.win.erase()
+        p = self.put
+        if w < 48 or h < 15:
+            p(0, 0, "Увеличьте окно до 48×15   Q выход", GOLD)
+            self.win.refresh()
+            return
+        rows = self.items
+        count = len(rows)
+        blocked = sum(a["route"] == "blocked" for a in rows)
+        unknown = sum(a["device"] == "Без метки" for a in rows)
+        p(0, 0, " ▟█ FREENET 98 ", BRAND, strong=True)
+        p(0, 16, "ЖУРНАЛ СЕТИ", ICE, strong=True)
+        state, color = (
+            ("ОШИБКА", RED)
+            if self.warning
+            else ("ПАУЗА", GOLD)
+            if self.paused
+            else ("LIVE", MINT)
+            if self.updated
+            else ("ЗАГРУЗКА", DIM)
+        )
+        p(0, w - 19, "◆ " + state, color, strong=True)
+        p(0, w - 9, self.updated or "        ", DIM)
+        if w >= 85:
+            # Each bar counts matching records in one of the last 24 minutes.
+            bins = [0] * 24
+            now = int(time.time() / 60)
+            for a in rows:
+                age = now - int(a["time"]) // 60000
+                if 0 <= age < 24:
+                    bins[23 - age] += 1
+            peak = max(bins) or 1
+            p(0, w - 54, "24м ", DIM)
+            p(
+                0,
+                w - 50,
+                "".join(" ▁▂▃▄▅▆▇█"[(v * 8 + peak - 1) // peak] for v in bins),
+                LILAC,
+            )
+        p(1, 1, f"События {count}", BASE)
+        p(1, 16, f"Блок {blocked}", RED if blocked else DIM)
+        p(1, 29, f"Без метки {unknown}", GOLD if unknown else DIM)
+        if w >= 68:
+            p(1, w - 21, "Алматы   UTC+5   5с", DIM)
+        p(2, 0, " " * w, STRIPE)
+        if w >= 94 and not self.edit and not self.query:
+            x = 0
+            for i, name in enumerate(MODES):
+                label = f" {i + 1} {name} "
+                p(2, x, label, TAG if self.mode == i else LABEL)
+                x += len(label)
+        else:
+            name = f" {self.mode + 1} {MODES[self.mode]} "
+            p(2, 0, name, TAG)
+            p(
+                2,
+                len(name) + 1,
+                "/ "
+                + (
+                    self.query + ("▏" if self.edit else "")
+                    if self.edit or self.query
+                    else "Поиск   Tab фильтр"
+                ),
+                LABEL,
+            )
+        top = 4
+        lines = min(h - 7, 12) if self.full else 5
+        bottom = h - lines - 2
+        self.size = bottom - top
+        self.start = max(0, min(self.start, self.pos))
+        if self.pos >= self.start + self.size:
+            self.start = self.pos - self.size + 1
+        cols = [
+            ("date", "ВРЕМЯ", 9, DIM),
+            ("owner", "КЛИЕНТ", min(18, max(10, w // 8)), ICE),
+        ]
+        if w >= 92:
+            cols.append(("device", "УСТРОЙСТВО", min(20, w // 7), BASE))
+        if w >= 114:
+            cols.append(("ip", "IP КЛИЕНТА", 16, DIM))
+        if w >= 70:
+            cols.append(("kind", "ВХОД", 8, LILAC))
+        cols.append(("proto", "СЕТЬ", 6, MINT))
+        cols.append(("target", "НАЗНАЧЕНИЕ", w - sum(v[2] for v in cols) - 3, BASE))
+        x = 2
+        for _, title, n, _ in cols:
+            p(3, x, title, DIM, n - 1, True)
+            x += n
+        for y, a in enumerate(rows[self.start : self.start + self.size], top):
+            selected = self.start + y - top == self.pos
+            deny = a["route"] == "blocked"
+            if selected:
+                p(y, 0, " " * w, PICK)
+            p(
+                y,
+                0,
+                "×" if deny else "›" if selected else "│",
+                RED if deny else ICE if selected else LINE,
+            )
+            x = 2
+            for key, _, n, tint in cols:
+                value = a[key]
+                if key == "date":
+                    value = value[-8:]
+                if key == "kind":
+                    value = value.upper()
+                if key == "owner" and a["device"] == "Без метки":
+                    value, tint = "Без метки", GOLD
+                if key == "device" and value == "Без метки":
+                    value = ""
+                if key == "target" and deny:
+                    tint = RED
+                if key == "proto" and value == "UDP":
+                    tint = GOLD
+                p(
+                    y,
+                    x,
+                    value,
+                    PICK if selected else tint,
+                    n - 1,
+                    selected or key == "owner",
+                )
+                x += n
+        if not rows:
+            p(top, 2, "Нет совпадений" if self.updated else "Ожидание данных", DIM)
+        p(bottom, 0, "─" * w, LINE)
+        if rows:
+            a = rows[self.pos]
+            p(
+                bottom,
+                2,
+                f" {self.pos + 1}/{count}  {a['status']} ",
+                RED if a["route"] == "blocked" else MINT,
+            )
+            p(bottom, w - 23, " " + a["date"] + " ", DIM)
+            y = bottom + 1
+            for name, value in description(a, self.full):
+                p(y, 1, name, LILAC, 10)
+                while y < h - 2:
+                    piece = clip(value, w - 13)
+                    p(y, 12, piece, BASE)
+                    y += 1
+                    if not self.full or piece == value:
+                        break
+                    value = value[len(piece) - 1 :]
+                if y >= h - 2:
+                    break
+        p(
+            h - 2,
+            1,
+            self.notice
+            or safe(self.warning)
+            or (
+                "Enter сохранить   Esc отменить"
+                if self.edit
+                else "↑↓ выбор   Enter детали   Space пауза   C копировать   R обновить"
+            ),
+            GOLD if self.notice or self.warning else DIM,
+        )
+        p(h - 1, 0, " " * (w - 1), STRIPE)
+        p(
+            h - 1,
+            0,
+            " Q выход   / поиск   Tab фильтр   1-8 режим   Esc сброс   PgUp PgDn страницы",
+            LABEL,
+        )
+        if w >= 108 and not self.edit and not self.notice and not self.warning:
+            p(h - 2, w - 34, "Профили указаны предположительно", DIM)
+        self.win.refresh()
+
+    def key(self, k):
+        self.notice = ""
+        if k == c.KEY_RESIZE:
+            return
+        if self.edit:
+            if k in ("\n", "\r", c.KEY_ENTER, "\x1b"):
+                if k == "\x1b":
+                    self.query = self.saved
+                self.edit = False
+            elif k in (c.KEY_BACKSPACE, "\x7f", "\b"):
+                self.query = self.query[:-1]
+            elif isinstance(k, str) and k.isprintable():
+                self.query = (self.query + k)[:100]
+            self.filter()
+            return
+        if isinstance(k, str):
+            k = k.lower()
+        if k in ("q", "й"):
+            return True
+        if k == "/":
+            self.edit = True
+            self.saved = self.query
+        elif k == "\x1b":
+            if self.full:
+                self.full = False
+            else:
+                self.mode = 0
+                self.query = ""
+                self.filter()
+        elif k == "\t" or isinstance(k, str) and k in "12345678":
+            self.mode = (self.mode + 1) % 8 if k == "\t" else int(k) - 1
+            self.filter()
+        elif k in (" ", "r", "к"):
+            self.paused = not self.paused if k == " " else False
+            self.due = 0
+        elif self.items:
+            moves = {
+                c.KEY_UP: -1,
+                c.KEY_DOWN: 1,
+                "j": 1,
+                "k": -1,
+                c.KEY_PPAGE: -self.size,
+                c.KEY_NPAGE: self.size,
+                c.KEY_HOME: -len(self.items),
+                c.KEY_END: len(self.items),
+            }
+            if k in moves:
+                self.pos = max(0, min(len(self.items) - 1, self.pos + moves[k]))
+                self.paused = True
+            elif k in ("\n", "\r", c.KEY_ENTER):
+                self.full = not self.full
+                self.paused = True
+            elif k in ("c", "с"):
+                try:
+                    clipboard(
+                        "\n".join(
+                            f"{n}  {v}" for n, v in description(self.items[self.pos])
                         )
                     )
-                t.setItem(i, j, cell)
-        t.blockSignals(False)
-        t.setUpdatesEnabled(True)
-        if self.visible_rows:
-            t.selectRow(0)
-        self.select_row(0)
-        self.note.setText(
-            self.warning
-            or "Время Алматы   /   Выберите строку, чтобы остановить обновление"
-        )
-        self.state.setText(
-            ("Пауза" if self.pause.isChecked() else "Каждые 5 с")
-            + f"   /   Строк {len(self.visible_rows)}"
-        )
+                    self.notice = "Запись скопирована"
+                except (OSError, subprocess.SubprocessError):
+                    self.notice = "Буфер обмена недоступен"
 
-    def select_row(self, row, *_):
-        self.copy.setEnabled(0 <= row < len(self.visible_rows))
-        if not self.copy.isEnabled():
-            self.details.setPlainText("По заданным фильтрам записей нет.")
-            return
-        a, f = self.visible_rows[row]
-        src = f[3] + (" (порт " + a["srcPort"] + ")" if a["srcPort"] else "")
-        title = "Формат" if a["kind"] == "sub" else "Возможные профили"
-        self.details.setPlainText(
-            f"{f[0]}   {f[1]} / {f[2]}   {a['model']}\n{src}  →  {f[4]}  →  {f[5]} {f[6]}  →  {a['route']}\n{f[7]}\n{title}   {a['profile']}"
-        )
+    def run(self):
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            dirty = True
+            while True:
+                if self.pending and self.pending.done():
+                    if not self.paused:
+                        try:
+                            self.rows, self.warning = self.pending.result()
+                            self.updated = datetime.now(TZ).strftime("%H:%M:%S")
+                            self.filter()
+                        except (OSError, ValueError, KeyError, TypeError):
+                            self.warning = "Нет данных от FreeNet. Повтор через 5 с"
+                    self.pending = None
+                    dirty = True
+                if (
+                    not self.pending
+                    and not self.paused
+                    and time.monotonic() >= self.due
+                ):
+                    self.pending = pool.submit(read_events)
+                    self.due = time.monotonic() + 5
+                if dirty:
+                    self.draw()
+                    dirty = False
+                try:
+                    k = self.win.get_wch()
+                except c.error:
+                    continue
+                if self.key(k):
+                    return
+                dirty = True
+
+
+def launch():
+    args = [sys.executable, str(Path(__file__).resolve()), "--terminal"]
+    for name in (
+        "konsole",
+        "kitty",
+        "alacritty",
+        "foot",
+        "gnome-terminal",
+        "xfce4-terminal",
+        "xterm",
+    ):
+        if shutil.which(name):
+            flags = {
+                "konsole": ["-p", "TerminalColumns=136", "-p", "TerminalRows=36", "-e"],
+                "kitty": [],
+                "foot": [],
+                "gnome-terminal": ["--"],
+                "xfce4-terminal": ["-x"],
+            }.get(name, ["-e"])
+            os.execvp(name, [name, *flags, *args])
+    raise SystemExit("Для журнала нужен терминал")
 
 
 if __name__ == "__main__":
-    app = QApplication(sys.argv)
-    window = LogWindow()
-    window.show()
-    sys.exit(app.exec())
+    if (
+        not (sys.stdin.isatty() and sys.stdout.isatty())
+        and "--terminal" not in sys.argv
+    ):
+        launch()
+    try:
+        c.wrapper(lambda win: Journal(win).run())
+    except KeyboardInterrupt:
+        pass
