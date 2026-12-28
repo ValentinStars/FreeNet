@@ -208,6 +208,8 @@ ${ds
 ${data.apps
   .filter((a) => a.did === d.id)
   .map((a) => {
+    if (a.status === "quarantined")
+      return `<div class="paper"><b>Ссылка заблокирована</b><small>${esc(a.ua)}</small>Ссылку открыл автоматический сервис. Отзовите её и выберите «Ещё приложение» для этого устройства.<div class="actions">${btn("revoke", "Отозвать", a.id)}</div></div>`;
     const live = a.status === "active",
       valid = live || a.deadline > Date.now() / 1000;
     return `<div class="paper"><div class="app">${icon(live ? "ok" : "mail")}<b>${esc(a.model || a.ua || "Ожидание клиента")}</b> ${esc(a.model ? a.ua : "")}<code>${esc(a.fmt)}</code></div>${live ? "Обновлено " + date(a.seen) : !valid ? "Срок приглашения истёк" : (a.status === "pending" ? "Заявка" : "Приглашение") + " до " + date(a.deadline)} <small>${a.strict === 2 ? (a.status === "new" ? "Авто" : "Требуется согласие без HWID") : a.strict ? "HWID" : "Только токен"}</small><div class="actions">${valid && !live && a.status === "pending" ? btn("approve", "Подтвердить", a.id) : ""}${valid ? btn("export", "QR и ссылки", a.id) : ""}${btn("format", "Формат", a.id)}${btn("revoke", "Отозвать", a.id)}</div></div>`;
@@ -508,6 +510,10 @@ async function action(op, id) {
               (a.status !== "active" && a.deadline <= Date.now() / 1000)
             ) {
               waiting.textContent = "Приглашение истекло или отозвано";
+              return;
+            }
+            if (a?.status === "quarantined") {
+              waiting.textContent = "Ссылка раскрыта автоматическому сервису. Отзовите её и создайте новое приглашение.";
               return;
             }
             if (a.status === "pending") {

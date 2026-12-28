@@ -67,9 +67,14 @@ def qr_svg(text):
 
 
 PREVIEW_AGENT = re.compile(
+    r"\bcheck[- ]?host\b|"
     r"telegrambot|twitterbot|discordbot|slackbot|slack-imgproxy|whatsapp/|facebookexternalhit|facebot|meta-externalagent|vkshare|vkbot|linkedinbot|skypeuripreview|googlebot|bingbot|yandexbot|applebot|embedly|iframely|snapurlpreview|redditbot",
     re.I,
 )
+
+
+def unsafe_invite(a):
+    return a["status"] == "pending" and PREVIEW_AGENT.search(a["ua"] or "")
 
 
 def is_preview(headers):
@@ -243,12 +248,16 @@ class Store:
         events = self.rows("select * from audit order by rowid desc limit 80")
         for event in events:
             event["msg"] = AUDIT_SEPARATORS.sub(" ", event["msg"])
+        apps = self.rows(
+            "select id,did,fmt,strict,deadline,status,model,ua,seen from apps"
+        )
+        for a in apps:
+            if unsafe_invite(a):
+                a["status"] = "quarantined"
         return dict(
             subs=self.rows("select * from subs"),
             devices=self.rows("select * from devices"),
-            apps=self.rows(
-                "select id,did,fmt,strict,deadline,status,model,ua,seen from apps"
-            ),
+            apps=apps,
             events=events,
             names=NAMES,
             default=DEFAULT,
@@ -275,6 +284,7 @@ class Store:
             and a["up"] + a["down"] < a["quota"],
             "Нет активной подписки",
         )
+        check(not unsafe_invite(a), "Отзовите ссылку и создайте новое приглашение")
         if profile == "subscription":
             check(
                 a["status"] == "active" or a["deadline"] > now(), "Приглашение истекло"
@@ -525,7 +535,7 @@ class Store:
             "select a.*,s.* from apps a join devices d on a.did=d.id join subs s on s.id=d.sid where a.token=? and s.name=?",
             (digest(token), name),
         ).fetchone()
-        if not a:
+        if not a or unsafe_invite(a):
             return notice("invalid", choose_format("auto", h))
         fmt = choose_format(a["fmt"], h)
 

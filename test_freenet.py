@@ -341,6 +341,8 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         inv = s.mutate(dict(op="invite", id=1, strict="auto", fmt="auto"))
         path = inv["url"].split(".org")[1]
         previews = [
+            {"User-Agent": "CheckHost (https://check-host.net/)"},
+            {"User-Agent": "CHECK-HOST/1.0", "X-HWID": "example123"},
             {"User-Agent": "TelegramBot (like TwitterBot)"},
             {"User-Agent": "Discordbot/2.0"},
             {"User-Agent": "Slackbot-LinkExpanding 1.0"},
@@ -361,6 +363,23 @@ class TestPanel(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             (await self.c.get(path, headers={"User-Agent": "v2rayNG/2.4"})).status, 200
         )
+
+    async def test_quarantine_old_checkhost_request(self):
+        s = self.s
+        inv = s.mutate(dict(op="invite", id=1, strict="auto", fmt="auto"))
+        path = inv["url"].split(".org")[1]
+        with s.db:
+            s.db.execute(
+                "update apps set status='pending',ua='CheckHost (https://check-host.net/)' where id=?",
+                (inv["appId"],),
+            )
+        self.assertEqual(s.state()["apps"][0]["status"], "quarantined")
+        with self.assertRaises(ValueError):
+            s.mutate(dict(op="approve", id=inv["appId"], allowToken=True))
+        with self.assertRaises(ValueError):
+            s.export(inv["appId"], "subscription")
+        res = await self.c.get(path, headers={"User-Agent": "v2rayNG/2.4"})
+        self.assertEqual(res.headers["X-FreeNet-Status"], "invalid")
 
     async def test_edit_same_url(self):
         import base64
